@@ -14,7 +14,7 @@ from types import ModuleType
 from .module.client import Client
 
 __all__ = ["Client"]
-__version__ = "4.4.1"
+__version__ = "4.6.2"
 _SUBMODULE_DIRS = ("common", "connector", "module", "util")
 
 

@@ -251,6 +251,14 @@ class SiteMember:
         """
         Internal method to extract member information from member list page HTML
 
+        Also reused (via MemberAccessor in site_member_admin.py) for the
+        admin-panel `managesite/members/*` listings, which render a 3rd
+        options-dropdown `td` alongside name/join-date (confirmed
+        2026-07-29, see 40_admin-managesite.md). Rows are skipped (not
+        indexed) when they have no `td` at all -- Wikidot's admin-panel
+        table has a leading `th`-only header row that would otherwise raise
+        IndexError here.
+
         Parameters
         ----------
         site : Site
@@ -284,8 +292,9 @@ class SiteMember:
 
                 user = _parse_member_user(site, user_elem, group_label, page, row_index)
 
-                # tdsが2つあったら加入日時がある
-                if len(tds) == 2:
+                # 2列目があれば加入日時 (admin panel rows have a 3rd options-dropdown
+                # td after it, so this checks >= 2 rather than == 2)
+                if len(tds) >= 2:
                     joined_at_elem = tds[1].find("span", class_="odate", recursive=False)
                     if not isinstance(joined_at_elem, Tag):
                         joined_at = None

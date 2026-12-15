@@ -7072,7 +7072,7 @@ class TestPageCreateOrEdit:
         )
 
         save_body = mock_site_no_http.amc_request.call_args_list[1][0][0][0]
-        assert save_body["revision_id"] == 0
+        assert save_body["revision_id"] == "0"
 
     def test_create_or_edit_save_failure_decodes_response_once(
         self, mock_site_no_http: Site, page_pageedit_success: dict[str, Any]
@@ -7088,7 +7088,7 @@ class TestPageCreateOrEdit:
 
         mock_site_no_http.amc_request = MagicMock(side_effect=[[mock_lock_response], [mock_save_response]])
 
-        with pytest.raises(exceptions.WikidotStatusCodeException, match="Failed to create or edit page"):
+        with pytest.raises(exceptions.WikidotStatusCodeException, match="Failed to save page"):
             Page.create_or_edit(mock_site_no_http, "new-page", title="New Page", source="Page content")
 
         assert mock_save_response.json.call_count == 1
@@ -7114,7 +7114,7 @@ class TestPageCreateOrEdit:
             Page.create_or_edit(mock_site_no_http, "new-page", title="New Page", source="Page content")
 
         mock_lock_response.json.assert_called_once()
-        assert mock_site_no_http.amc_request.call_count == 2
+        assert mock_site_no_http.amc_request.call_count == 3
 
     def test_create_or_edit_missing_save_status_includes_site_page_and_field_context(
         self, mock_site_no_http: Site, page_pageedit_success: dict[str, Any]
@@ -7140,7 +7140,7 @@ class TestPageCreateOrEdit:
             Page.create_or_edit(mock_site_no_http, "new-page", title="New Page", source="Page content")
 
         assert mock_save_response.json.call_count == 1
-        assert mock_site_no_http.amc_request.call_count == 2
+        assert mock_site_no_http.amc_request.call_count == 3
 
     def test_create_or_edit_malformed_save_response_type_includes_site_page_event_and_type_context(
         self, mock_site_no_http: Site, page_pageedit_success: dict[str, Any]
@@ -7166,7 +7166,7 @@ class TestPageCreateOrEdit:
             Page.create_or_edit(mock_site_no_http, "new-page", title="New Page", source="Page content")
 
         assert mock_save_response.json.call_count == 1
-        assert mock_site_no_http.amc_request.call_count == 2
+        assert mock_site_no_http.amc_request.call_count == 3
 
     def test_create_or_edit_malformed_save_status_type_includes_site_page_and_type_context(
         self, mock_site_no_http: Site, page_pageedit_success: dict[str, Any]
@@ -7192,7 +7192,7 @@ class TestPageCreateOrEdit:
             Page.create_or_edit(mock_site_no_http, "new-page", title="New Page", source="Page content")
 
         assert mock_save_response.json.call_count == 1
-        assert mock_site_no_http.amc_request.call_count == 2
+        assert mock_site_no_http.amc_request.call_count == 3
 
     def test_create_or_edit_rejects_non_string_source_before_request(self, mock_site_no_http: Site) -> None:
         """create_or_editのsourceは保存前に文字列として検証する"""
@@ -7289,6 +7289,141 @@ class TestPageCreateOrEdit:
 
         with pytest.raises(exceptions.LoginRequiredException):
             Page.create_or_edit(mock_site_no_http, "new-page")
+
+    def test_create_new_page_does_not_release_lock(
+        self,
+        mock_site_no_http: Site,
+        page_pageedit_success: dict[str, Any],
+        page_savepage_success: dict[str, Any],
+        page_listpages_single: dict[str, Any],
+    ) -> None:
+        """保存成功時はremovePageEditLockを送らない（Wikidot側がsavePageで解放するため）"""
+        mock_site_no_http.client.is_logged_in = True
+        mock_site_no_http.client.login_check = MagicMock()
+
+        mock_lock_response = MagicMock()
+        mock_lock_response.json.return_value = page_pageedit_success
+
+        mock_save_response = MagicMock()
+        mock_save_response.json.return_value = page_savepage_success
+
+        mock_search_response = MagicMock()
+        mock_search_response.json.return_value = page_listpages_single
+
+        # side_effectを3要素ちょうどにすることで、余計なamc_request呼び出し
+        # （=誤ったremovePageEditLock送信）があればStopIterationで検出できる
+        mock_site_no_http.amc_request = MagicMock(
+            side_effect=[
+                [mock_lock_response],
+                [mock_save_response],
+                [mock_search_response],
+            ]
+        )
+
+        Page.create_or_edit(mock_site_no_http, "new-page", title="New Page Title", source="Page content")
+
+        assert mock_site_no_http.amc_request.call_count == 3
+
+    def test_edit_without_page_id_releases_lock(self, mock_site_no_http: Site) -> None:
+        """page_id未指定でValueErrorになった場合、取得済みの編集ロックを解放する"""
+        mock_site_no_http.client.is_logged_in = True
+        mock_site_no_http.client.login_check = MagicMock()
+
+        lock_response = MagicMock()
+        lock_response.json.return_value = {
+            "status": "ok",
+            "lock_id": "lock-abc",
+            "lock_secret": "secret-xyz",
+            "page_revision_id": 100,  # 既存ページ
+        }
+        release_response = MagicMock()
+        release_response.json.return_value = {"status": "ok"}
+
+        mock_site_no_http.amc_request = MagicMock(side_effect=[[lock_response], [release_response]])
+
+        with pytest.raises(ValueError, match="page_id must be specified"):
+            Page.create_or_edit(mock_site_no_http, "existing-page")
+
+        assert mock_site_no_http.amc_request.call_count == 2
+        release_body = mock_site_no_http.amc_request.call_args_list[1][0][0][0]
+        assert release_body["action"] == "WikiPageAction"
+        assert release_body["event"] == "removePageEditLock"
+        assert release_body["lock_id"] == "lock-abc"
+        assert release_body["lock_secret"] == "secret-xyz"
+        assert release_body["wiki_page"] == "existing-page"
+        # page_id未指定（新規扱い）の場合、リリースリクエストにも含めない
+        # （WIKIREQUEST.info.pageIdがある時だけpage_idを足すJS実装に合わせる）
+        assert "page_id" not in release_body
+
+    def test_edit_raise_on_exists_releases_lock(self, mock_site_no_http: Site) -> None:
+        """raise_on_exists=Trueで既存ページの場合、取得済みの編集ロックを解放する"""
+        mock_site_no_http.client.is_logged_in = True
+        mock_site_no_http.client.login_check = MagicMock()
+
+        lock_response = MagicMock()
+        lock_response.json.return_value = {
+            "status": "ok",
+            "lock_id": "lock-abc",
+            "lock_secret": "secret-xyz",
+            "page_revision_id": 100,
+        }
+        release_response = MagicMock()
+        release_response.json.return_value = {"status": "ok"}
+
+        mock_site_no_http.amc_request = MagicMock(side_effect=[[lock_response], [release_response]])
+
+        with pytest.raises(exceptions.TargetExistsException):
+            Page.create_or_edit(mock_site_no_http, "existing-page", page_id=1, raise_on_exists=True)
+
+        assert mock_site_no_http.amc_request.call_count == 2
+        release_body = mock_site_no_http.amc_request.call_args_list[1][0][0][0]
+        assert release_body["event"] == "removePageEditLock"
+
+    def test_savepage_failure_releases_lock(self, mock_site_no_http: Site) -> None:
+        """savePage自体が失敗（status != ok）した場合、取得済みの編集ロックを解放する"""
+        mock_site_no_http.client.is_logged_in = True
+        mock_site_no_http.client.login_check = MagicMock()
+
+        lock_response = MagicMock()
+        lock_response.json.return_value = {
+            "status": "ok",
+            "lock_id": "lock-abc",
+            "lock_secret": "secret-xyz",
+        }
+        save_response = MagicMock()
+        save_response.json.return_value = {"status": "no_permission"}
+        release_response = MagicMock()
+        release_response.json.return_value = {"status": "ok"}
+
+        mock_site_no_http.amc_request = MagicMock(side_effect=[[lock_response], [save_response], [release_response]])
+
+        with pytest.raises(exceptions.WikidotStatusCodeException):
+            Page.create_or_edit(mock_site_no_http, "new-page")
+
+        assert mock_site_no_http.amc_request.call_count == 3
+        release_body = mock_site_no_http.amc_request.call_args_list[2][0][0][0]
+        assert release_body["event"] == "removePageEditLock"
+        assert release_body["lock_id"] == "lock-abc"
+
+    def test_release_lock_failure_does_not_mask_original_exception(self, mock_site_no_http: Site) -> None:
+        """ロック解放自体が失敗しても、元の例外（この場合ValueError）を隠さない"""
+        mock_site_no_http.client.is_logged_in = True
+        mock_site_no_http.client.login_check = MagicMock()
+
+        lock_response = MagicMock()
+        lock_response.json.return_value = {
+            "status": "ok",
+            "lock_id": "lock-abc",
+            "lock_secret": "secret-xyz",
+            "page_revision_id": 100,
+        }
+
+        mock_site_no_http.amc_request = MagicMock(
+            side_effect=[[lock_response], exceptions.ForbiddenException("no permission to release lock")]
+        )
+
+        with pytest.raises(ValueError, match="page_id must be specified"):
+            Page.create_or_edit(mock_site_no_http, "existing-page")
 
 
 class TestPageEdit:
@@ -7851,3 +7986,225 @@ class TestPageEdit:
         mock_page_with_id.site.client.login_check.assert_not_called()
         mock_page_with_id.site.amc_request.assert_not_called()
         mock_page_with_id.site.amc_request_with_retry.assert_not_called()
+
+
+class TestPageOpenEditor:
+    """Page.open_editorのテスト"""
+
+    def test_open_editor_returns_unopened_session(self, mock_page_with_id: Page) -> None:
+        """未オープンのPageEditSessionを返す"""
+        from wikidot.module.page_edit_session import PageEditSession
+
+        session = mock_page_with_id.open_editor()
+        assert isinstance(session, PageEditSession)
+        assert session._locked is False
+        assert session.fullname == mock_page_with_id.fullname
+        assert session.page_id == mock_page_with_id._id
+
+
+class TestPageTemplateSource:
+    """Page.get_template_sourceのテスト"""
+
+    def test_get_template_source(self, mock_page_with_id: Page) -> None:
+        mock_response = MagicMock()
+        mock_response.json.return_value = {"status": "ok", "body": "template source"}
+        mock_page_with_id.site.amc_request = MagicMock(return_value=[mock_response])
+
+        result = mock_page_with_id.get_template_source()
+        assert result == "template source"
+
+
+class TestPageMetaMethods:
+    """Page.set_meta / delete_metaのテスト"""
+
+    def test_set_meta(self, mock_page_with_id: Page) -> None:
+        mock_response = MagicMock()
+        mock_response.json.return_value = {"status": "ok"}
+        mock_page_with_id.site.amc_request = MagicMock(return_value=[mock_response])
+        mock_page_with_id.site.client.is_logged_in = True
+        mock_page_with_id.site.client.login_check = MagicMock()
+
+        mock_page_with_id.set_meta("og:title", "Title")
+
+        body = mock_page_with_id.site.amc_request.call_args[0][0][0]
+        assert body["metaName"] == "og:title"
+        assert body["metaContent"] == "Title"
+        assert body["event"] == "saveMetaTag"
+        assert "allPages" not in body
+
+    def test_set_meta_all_pages(self, mock_page_with_id: Page) -> None:
+        mock_response = MagicMock()
+        mock_response.json.return_value = {"status": "ok"}
+        mock_page_with_id.site.amc_request = MagicMock(return_value=[mock_response])
+        mock_page_with_id.site.client.is_logged_in = True
+        mock_page_with_id.site.client.login_check = MagicMock()
+
+        mock_page_with_id.set_meta("og:title", "Title", all_pages=True)
+
+        body = mock_page_with_id.site.amc_request.call_args[0][0][0]
+        assert body["allPages"] == "true"
+
+    def test_delete_meta(self, mock_page_with_id: Page) -> None:
+        mock_response = MagicMock()
+        mock_response.json.return_value = {"status": "ok"}
+        mock_page_with_id.site.amc_request = MagicMock(return_value=[mock_response])
+        mock_page_with_id.site.client.is_logged_in = True
+        mock_page_with_id.site.client.login_check = MagicMock()
+
+        mock_page_with_id.delete_meta("og:title")
+
+        body = mock_page_with_id.site.amc_request.call_args[0][0][0]
+        assert body["event"] == "deleteMetaTag"
+        assert "allPages" not in body
+
+
+class TestPageBlock:
+    """Page.get_block_form / set_blockのテスト"""
+
+    def test_get_block_form(self, mock_page_with_id: Page) -> None:
+        mock_response = MagicMock()
+        mock_response.json.return_value = {"status": "ok", "body": "<form></form>"}
+        mock_page_with_id.site.amc_request = MagicMock(return_value=[mock_response])
+
+        assert mock_page_with_id.get_block_form() == "<form></form>"
+
+    def test_set_block_true(self, mock_page_with_id: Page) -> None:
+        mock_response = MagicMock()
+        mock_response.json.return_value = {"status": "ok"}
+        mock_page_with_id.site.amc_request = MagicMock(return_value=[mock_response])
+        mock_page_with_id.site.client.is_logged_in = True
+        mock_page_with_id.site.client.login_check = MagicMock()
+
+        mock_page_with_id.set_block(True)
+        body = mock_page_with_id.site.amc_request.call_args[0][0][0]
+        assert body["block"] == "true"
+
+    def test_set_block_false_omits_key(self, mock_page_with_id: Page) -> None:
+        mock_response = MagicMock()
+        mock_response.json.return_value = {"status": "ok"}
+        mock_page_with_id.site.amc_request = MagicMock(return_value=[mock_response])
+        mock_page_with_id.site.client.is_logged_in = True
+        mock_page_with_id.site.client.login_check = MagicMock()
+
+        mock_page_with_id.set_block(False)
+        body = mock_page_with_id.site.amc_request.call_args[0][0][0]
+        assert "block" not in body
+
+
+class TestPageBacklinksAndWatch:
+    """Page.get_backlinks / watch / get_watchersのテスト"""
+
+    def test_get_backlinks(self, mock_page_with_id: Page) -> None:
+        mock_response = MagicMock()
+        mock_response.json.return_value = {"status": "ok", "body": "<div>backlinks</div>"}
+        mock_page_with_id.site.amc_request = MagicMock(return_value=[mock_response])
+
+        assert mock_page_with_id.get_backlinks() == "<div>backlinks</div>"
+
+    def test_watch(self, mock_page_with_id: Page) -> None:
+        mock_response = MagicMock()
+        mock_response.json.return_value = {"status": "ok"}
+        mock_page_with_id.site.amc_request = MagicMock(return_value=[mock_response])
+        mock_page_with_id.site.client.is_logged_in = True
+        mock_page_with_id.site.client.login_check = MagicMock()
+
+        mock_page_with_id.watch()
+        body = mock_page_with_id.site.amc_request.call_args[0][0][0]
+        assert body["action"] == "WatchAction"
+        assert body["event"] == "watchPage"
+
+    def test_get_watchers(self, mock_page_with_id: Page) -> None:
+        mock_response = MagicMock()
+        mock_response.json.return_value = {"status": "ok", "body": "<div>watchers</div>"}
+        mock_page_with_id.site.amc_request = MagicMock(return_value=[mock_response])
+
+        assert mock_page_with_id.get_watchers() == "<div>watchers</div>"
+
+
+class TestPageTagsAndParentForms:
+    """Page.get_tags_form / update_tags_by_button / get_parent_formのテスト"""
+
+    def test_get_tags_form(self, mock_page_with_id: Page) -> None:
+        mock_response = MagicMock()
+        mock_response.json.return_value = {"status": "ok", "body": "<form></form>"}
+        mock_page_with_id.site.amc_request = MagicMock(return_value=[mock_response])
+
+        assert mock_page_with_id.get_tags_form() == "<form></form>"
+
+    def test_update_tags_by_button(self, mock_page_with_id: Page) -> None:
+        mock_response = MagicMock()
+        mock_response.json.return_value = {"status": "ok"}
+        mock_page_with_id.site.amc_request = MagicMock(return_value=[mock_response])
+        mock_page_with_id.site.client.is_logged_in = True
+        mock_page_with_id.site.client.login_check = MagicMock()
+
+        mock_page_with_id.update_tags_by_button("scp euclid")
+        body = mock_page_with_id.site.amc_request.call_args[0][0][0]
+        assert body["event"] == "updateTagsByButton"
+        assert body["tags"] == "scp euclid"
+
+    def test_get_parent_form(self, mock_page_with_id: Page) -> None:
+        mock_response = MagicMock()
+        mock_response.json.return_value = {"status": "ok", "body": "<form></form>"}
+        mock_page_with_id.site.amc_request = MagicMock(return_value=[mock_response])
+
+        assert mock_page_with_id.get_parent_form() == "<form></form>"
+
+
+class TestPageRenameExtended:
+    """Page.rename (fixdeps/force/locks/leftDeps) と get_rename_backlinksのテスト"""
+
+    def test_get_rename_backlinks(self, mock_page_with_id: Page) -> None:
+        mock_response = MagicMock()
+        mock_response.json.return_value = {"status": "ok", "body": "<div>backlinks</div>"}
+        mock_page_with_id.site.amc_request = MagicMock(return_value=[mock_response])
+
+        assert mock_page_with_id.get_rename_backlinks() == "<div>backlinks</div>"
+
+    def test_rename_with_fixdeps(self, mock_page_with_id: Page, page_rename_success: dict[str, Any]) -> None:
+        mock_response = MagicMock()
+        mock_response.json.return_value = page_rename_success
+        mock_page_with_id.site.amc_request = MagicMock(return_value=[mock_response])
+        mock_page_with_id.site.client.is_logged_in = True
+        mock_page_with_id.site.client.login_check = MagicMock()
+
+        mock_page_with_id.rename("new-name", fixdeps=[1, 2, 3])
+        body = mock_page_with_id.site.amc_request.call_args[0][0][0]
+        assert body["fixdeps"] == "1,2,3"
+
+    def test_rename_with_force(self, mock_page_with_id: Page, page_rename_success: dict[str, Any]) -> None:
+        mock_response = MagicMock()
+        mock_response.json.return_value = page_rename_success
+        mock_page_with_id.site.amc_request = MagicMock(return_value=[mock_response])
+        mock_page_with_id.site.client.is_logged_in = True
+        mock_page_with_id.site.client.login_check = MagicMock()
+
+        mock_page_with_id.rename("new-name", force=True)
+        body = mock_page_with_id.site.amc_request.call_args[0][0][0]
+        assert body["force"] == "yes"
+
+    def test_rename_locks_raises(self, mock_page_with_id: Page) -> None:
+        """locksが含まれる場合、握りつぶさずTargetErrorExceptionを送出"""
+        mock_response = MagicMock()
+        mock_response.json.return_value = {"status": "ok", "locks": True, "body": "<div>locked</div>"}
+        mock_page_with_id.site.amc_request = MagicMock(return_value=[mock_response])
+        mock_page_with_id.site.client.is_logged_in = True
+        mock_page_with_id.site.client.login_check = MagicMock()
+
+        with pytest.raises(exceptions.TargetErrorException):
+            mock_page_with_id.rename("new-name")
+
+    def test_rename_left_deps_raises(self, mock_page_with_id: Page) -> None:
+        """leftDepsが含まれる場合、握りつぶさずTargetErrorExceptionを送出"""
+        mock_response = MagicMock()
+        mock_response.json.return_value = {
+            "status": "ok",
+            "leftDeps": True,
+            "newName": "new-name",
+        }
+        mock_page_with_id.site.amc_request = MagicMock(return_value=[mock_response])
+        mock_page_with_id.site.client.is_logged_in = True
+        mock_page_with_id.site.client.login_check = MagicMock()
+
+        with pytest.raises(exceptions.TargetErrorException):
+            mock_page_with_id.rename("new-name")

@@ -4,12 +4,17 @@
 AjaxRequestHeaderとAjaxModuleConnectorConfigのテストはtest_amc_client.pyに統合済み。
 """
 
+from unittest.mock import MagicMock
+
 import pytest
 
+from wikidot.common.exceptions import ResponseDataException
 from wikidot.connector.ajax import (
     _calculate_backoff,
+    _encode_amc_body,
     _mask_sensitive_data,
     _normalize_local_base_url,
+    require_body,
 )
 
 
@@ -258,3 +263,56 @@ class TestNormalizeLocalBaseUrl:
     )
     def test_accepts_loopback_local_hosts(self, value, expected):
         assert _normalize_local_base_url(value) == expected
+
+
+class TestEncodeAmcBody:
+    """_encode_amc_body関数のテスト"""
+
+    def test_scalar_only_body_unchanged(self):
+        """list値を含まないbodyはそのまま返る"""
+        body = {"moduleName": "Test", "page_id": 123, "wikidot_token7": 123456}
+        result = _encode_amc_body(body)
+        assert result == body
+
+    def test_list_value_gets_bracket_key(self):
+        """list値を持つキーは[]サフィックス付きにリネームされる"""
+        body = {"moduleName": "DashboardMessageAction", "selected": [1, 2, 3]}
+        result = _encode_amc_body(body)
+        assert "selected" not in result
+        assert result["selected[]"] == [1, 2, 3]
+        assert result["moduleName"] == "DashboardMessageAction"
+
+    def test_multiple_list_values(self):
+        """複数のlist値キーがそれぞれ[]付きになる"""
+        body = {"selected": [1, 2], "messages": [3, 4], "other": "scalar"}
+        result = _encode_amc_body(body)
+        assert result == {"selected[]": [1, 2], "messages[]": [3, 4], "other": "scalar"}
+
+    def test_result_is_still_a_mapping(self):
+        """戻り値はhttpxのdata=がサポートするMapping（dict）のまま"""
+        result = _encode_amc_body({"others": [1, 2]})
+        assert isinstance(result, dict)
+
+
+class TestRequireBody:
+    """require_body関数のテスト"""
+
+    def test_returns_body_when_present(self):
+        """bodyフィールドがあれば値を返す"""
+        response = MagicMock()
+        response.json.return_value = {"status": "ok", "body": "<div>test</div>"}
+        assert require_body(response, "TestModule") == "<div>test</div>"
+
+    def test_raises_when_body_missing(self):
+        """存在しないmoduleNameの応答（bodyフィールド欠落）ではResponseDataException"""
+        response = MagicMock()
+        response.json.return_value = {"status": "ok", "jsInclude": [], "cssInclude": []}
+        with pytest.raises(ResponseDataException):
+            require_body(response, "managesite/NoSuchModule")
+
+    def test_error_message_includes_module_name(self):
+        """例外メッセージにモジュール名が含まれる（デバッグしやすさのため）"""
+        response = MagicMock()
+        response.json.return_value = {"status": "ok"}
+        with pytest.raises(ResponseDataException, match="managesite/NoSuchModule"):
+            require_body(response, "managesite/NoSuchModule")

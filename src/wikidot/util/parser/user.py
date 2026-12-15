@@ -104,10 +104,10 @@ def user_parse(client: "Client", elem: bs4.Tag | str) -> user.AbstractUser:
         raise ValueError("user id is not found")
     user_id = int(user_id_match.group(1))
 
-    if user_name == "" and re.fullmatch(r"(?:https?://www\.wikidot\.com)?/user:info/?", href) is not None:
+    if user_name == "" and re.fullmatch(r"(?:(?:https?:)?//(?:www\.)?wikidot\.com)?/user:info/?", href) is not None:
         return user.DeletedUser(client=client, id=user_id)
 
-    user_unix_match = re.fullmatch(r"(?:https?://www\.wikidot\.com)?/user:info/([^/?#]+)(?:[?#].*)?", href)
+    user_unix_match = re.fullmatch(r"(?:(?:https?:)?//(?:www\.)?wikidot\.com)?/user:info/([^/?#]+)/?(?:[?#].*)?", href)
     if user_unix_match is None:
         raise ValueError(f"user href is malformed: {href}")
     user_unix = user_unix_match.group(1)

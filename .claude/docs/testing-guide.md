@@ -10,7 +10,7 @@
 ## テスト実行コマンド
 
 ```bash
-# 全テスト実行
+# ユニットテスト（`tests/unit/`）。統合テストは含まない
 make test
 
 # ユニットテストのみ
@@ -36,6 +36,7 @@ pytest tests/unit/test_xxx.py::test_function_name -v
 ```python
 import pytest
 from wikidot.module.page import Page
+
 
 class TestPage:
     """Pageクラスのテスト"""
@@ -70,12 +71,14 @@ class TestPage:
 import pytest
 from unittest.mock import MagicMock, AsyncMock
 
+
 @pytest.fixture
 def mock_client():
     """モッククライアントのフィクスチャ"""
     client = MagicMock()
     client.site.get.return_value = MagicMock()
     return client
+
 
 @pytest.fixture
 def mock_ajax_connector():
@@ -89,6 +92,7 @@ def mock_ajax_connector():
 
 ```python
 import pytest
+
 
 @pytest.mark.asyncio
 async def test_async_function():
@@ -108,11 +112,15 @@ async def test_async_function():
 ```python
 import pytest
 
-@pytest.mark.parametrize("input_value,expected", [
-    ("test", "test"),
-    ("Test Page", "test-page"),
-    ("日本語ページ", "日本語ページ"),
-])
+
+@pytest.mark.parametrize(
+    "input_value,expected",
+    [
+        ("test", "test"),
+        ("Test Page", "test-page"),
+        ("日本語ページ", "日本語ページ"),
+    ],
+)
 def test_to_unix_name(input_value, expected):
     """Unix名への変換テスト"""
     result = to_unix_name(input_value)
@@ -127,6 +135,7 @@ def test_to_unix_name(input_value, expected):
 
 ```python
 import pytest
+
 
 @pytest.mark.integration
 @pytest.mark.slow
@@ -162,12 +171,12 @@ export WIKIDOT_PASSWORD=your_password
 ```python
 from pytest_httpx import HTTPXMock
 
+
 def test_ajax_request(httpx_mock: HTTPXMock):
     """AJAXリクエストのモック"""
     # Arrange
     httpx_mock.add_response(
-        url="https://www.wikidot.com/ajax-module-connector.php",
-        json={"status": "ok", "body": "<div>content</div>"}
+        url="https://www.wikidot.com/ajax-module-connector.php", json={"status": "ok", "body": "<div>content</div>"}
     )
 
     # Act
@@ -182,6 +191,7 @@ def test_ajax_request(httpx_mock: HTTPXMock):
 ```python
 from unittest.mock import patch
 from datetime import datetime
+
 
 def test_time_dependent_function():
     """時間依存の関数のテスト"""
@@ -259,9 +269,11 @@ def test_page_has_correct_title():
     page = get_test_page()
     assert page.title == "Expected Title"
 
+
 def test_page_has_correct_content():
     page = get_test_page()
     assert "expected content" in page.source
+
 
 # 避けるべき例
 def test_page_properties():
@@ -281,12 +293,15 @@ def test_create_page(mock_site):
     page = mock_site.page.create("test-page", "content")
     assert page is not None
 
+
 # 避けるべき例（前のテストに依存）
 created_page = None
+
 
 def test_create_page():
     global created_page
     created_page = site.page.create("test-page", "content")
+
 
 def test_delete_page():
     created_page.delete()  # 前のテストに依存

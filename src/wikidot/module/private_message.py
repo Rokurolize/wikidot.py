@@ -7,13 +7,13 @@ It enables operations such as sending messages, retrieving inbox/sent box, and v
 
 import re
 import sys
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Optional, cast
 from urllib.parse import urlsplit
 
-from bs4 import BeautifulSoup, Tag
+from bs4 import BeautifulSoup, ResultSet, Tag
 
 if sys.version_info >= (3, 11):
     from typing import Self
@@ -22,6 +22,8 @@ else:
 
 from ..common import exceptions
 from ..common.decorators import login_required
+from ..connector.ajax import require_body
+from ..util.amc_body import omit_falsy
 from ..util.parser import odate as odate_parser
 from ..util.parser import user as user_parser
 from ..util.parser.html import class_values
@@ -195,24 +197,56 @@ def _parse_message_user(client: "Client", user_element: Tag, parse_context: str,
         ) from exc
 
 
+@dataclass
+class PrivateMessageFetchFailure:
+    """
+    A message that could not be fetched, with the ID it was requested by
+
+    Attributes
+    ----------
+    id : int
+        Requested message ID
+    error : Exception
+        The error that made this message unfetchable (transport or parse failure)
+    """
+
+    id: int
+    error: Exception
+
+
 class PrivateMessageCollection(list["PrivateMessage"]):
     """
     Base class representing a collection of private messages
 
     A list extension class for storing multiple private messages and performing batch operations.
     Inherited to represent specific message groups such as inbox or sent box.
+
+    Attributes
+    ----------
+    failures : list[PrivateMessageFetchFailure]
+        Messages that could not be fetched when this collection was built.
+        A single unfetchable message no longer fails the whole fetch: it is
+        skipped and reported here instead, so callers processing the
+        successful messages must check this to know the fetch was partial.
     """
 
-    def __init__(self, messages: list["PrivateMessage"] | None = None):
+    def __init__(
+        self,
+        messages: "Iterable[PrivateMessage] | None" = None,
+        failures: "list[PrivateMessageFetchFailure] | None" = None,
+    ) -> None:
         """
         Initialization method
 
         Parameters
         ----------
-        messages : list[PrivateMessage] | None, default None
-            List of private messages to store
+        messages : Iterable[PrivateMessage] | None, default None
+            Private messages to store
+        failures : list[PrivateMessageFetchFailure] | None, default None
+            Per-message fetch failures recorded during partial-success retrieval
         """
         super().__init__(_validate_private_message_collection_messages(messages))
+        self.failures: list[PrivateMessageFetchFailure] = list(failures) if failures is not None else []
 
     def __str__(self) -> str:
         """
@@ -446,6 +480,14 @@ class PrivateMessageCollection(list["PrivateMessage"]):
 
         Batch retrieves messages with the specified IDs and returns them as a collection.
 
+        Partial-success contract: a message that fails to fetch (per-request
+        transport error, missing body, or unparseable markup) is skipped and
+        reported in the returned collection's ``failures``, in request order,
+        so one broken message cannot block the rest. Successful messages keep
+        the input ID order. If every message fails, the return value is still
+        a normal (empty) collection with all IDs in ``failures``. Only
+        systemic failures (login missing) raise.
+
         Parameters
         ----------
         client : Client
@@ -456,14 +498,12 @@ class PrivateMessageCollection(list["PrivateMessage"]):
         Returns
         -------
         PrivateMessageCollection
-            Collection of retrieved messages
+            Collection of retrieved messages (check ``failures`` for skipped IDs)
 
         Raises
         ------
         LoginRequiredException
             If not logged in
-        ForbiddenException
-            If no permission to access the message
         """
         message_ids = _validate_private_message_ids(message_ids)
         if len(message_ids) == 0:
@@ -493,7 +533,9 @@ class PrivateMessageCollection(list["PrivateMessage"]):
 
         responses = PrivateMessageCollection._amc_request_with_retry(client, bodies)
 
-        responses_by_id: dict[int, Any] = {}
+        parsed_messages_by_id: dict[int, tuple[Any, Any, str, str, datetime]] = {}
+        failed_by_id: dict[int, Exception] = {}
+        failures: list[PrivateMessageFetchFailure] = []
 
         for index, response in enumerate(responses):
             message_id = unique_message_ids[index]
@@ -501,82 +543,97 @@ class PrivateMessageCollection(list["PrivateMessage"]):
                 message_detail_module_name, message_id
             )
 
-            if isinstance(response, exceptions.WikidotStatusCodeException):
-                if response.status_code == "no_message":
+            try:
+                if isinstance(response, exceptions.WikidotStatusCodeException) and response.status_code == "no_message":
                     raise exceptions.ForbiddenException(f"Failed to get private message {fetch_context}") from response
 
-            if response is None:
-                raise exceptions.UnexpectedException(f"Cannot retrieve private message {fetch_context}")
+                if response is None:
+                    raise exceptions.UnexpectedException(f"Cannot retrieve private message {fetch_context}")
 
-            if isinstance(response, Exception):
-                raise response
+                if isinstance(response, Exception):
+                    raise response
 
-            responses_by_id[message_id] = response
+                data = response.json()
+                if not isinstance(data, dict):
+                    raise exceptions.NoElementException(
+                        f"Message response payload is malformed {fetch_context} "
+                        f"(expected=dict, actual={type(data).__name__})"
+                    )
+                response_body = data.get("body")
+                if response_body is None:
+                    raise exceptions.NoElementException(f"Message response body is not found {fetch_context}")
+                if not isinstance(response_body, str):
+                    raise exceptions.NoElementException(
+                        f"Message response body is malformed {fetch_context} "
+                        f"(field=body, expected=str, actual={type(response_body).__name__})"
+                    )
+                html = BeautifulSoup(response_body, "lxml")
 
-        parsed_messages_by_id: dict[int, tuple[Any, Any, str, str, datetime]] = {}
-        for message_id in unique_message_ids:
-            response = responses_by_id[message_id]
-            parse_context = PrivateMessageCollection._message_detail_fetch_context(
-                message_detail_module_name, message_id
-            )
-            data = response.json()
-            if not isinstance(data, dict):
-                raise exceptions.NoElementException(
-                    f"Message response payload is malformed {parse_context} "
-                    f"(expected=dict, actual={type(data).__name__})"
+                message_element = html.select_one("div.pmessage")
+                if message_element is None:
+                    raise exceptions.NoElementException(f"Message element is not found {fetch_context}")
+                header_element = message_element.select_one(":scope > div.header")
+                if header_element is None:
+                    raise exceptions.NoElementException(f"Message header element is not found {fetch_context}")
+
+                user_elements = header_element.select("span.printuser")
+                if len(user_elements) != 2:
+                    raise exceptions.NoElementException(f"Expected sender and recipient elements {fetch_context}")
+                sender, recipient = user_elements
+
+                subject_element = header_element.select_one("span.subject")
+                body_element = message_element.select_one(":scope > div.body")
+                odate_element = header_element.select_one("span.odate")
+                if subject_element is None:
+                    raise exceptions.NoElementException(
+                        f"Message subject element is not found {fetch_context}, field=subject"
+                    )
+                if body_element is None:
+                    raise exceptions.NoElementException(
+                        f"Message body element is not found {fetch_context}, field=body"
+                    )
+                if odate_element is None:
+                    raise exceptions.NoElementException(
+                        f"Message odate element is not found {fetch_context}, field=odate"
+                    )
+
+                try:
+                    created_at = odate_parser(odate_element)
+                except ValueError as exc:
+                    raise exceptions.NoElementException(
+                        f"Message odate value is malformed {fetch_context}, "
+                        f"field=odate, value={_odate_class_value(odate_element)}"
+                    ) from exc
+
+                # div.body には本文の前に返信/削除ボタン（div.message-actions）が
+                # 埋め込まれている（markup採取 2026-08-05）ため、除去してから抽出する
+                for actions_element in body_element.select("div.message-actions"):
+                    actions_element.decompose()
+                for block in body_element.find_all(["p", "div", "li", "blockquote"]):
+                    next_sibling = block.next_sibling
+                    if isinstance(next_sibling, Tag) and next_sibling.name in {
+                        "p",
+                        "div",
+                        "li",
+                        "blockquote",
+                    }:
+                        block.insert_after(" ")
+
+                parsed_messages_by_id[message_id] = (
+                    _parse_message_user(client, sender, fetch_context, "sender"),
+                    _parse_message_user(client, recipient, fetch_context, "recipient"),
+                    subject_element.get_text(" ", strip=True),
+                    body_element.get_text().strip(),
+                    created_at,
                 )
-            response_body = data.get("body")
-            if response_body is None:
-                raise exceptions.NoElementException(f"Message response body is not found {parse_context}")
-            if not isinstance(response_body, str):
-                raise exceptions.NoElementException(
-                    f"Message response body is malformed {parse_context} "
-                    f"(field=body, expected=str, actual={type(response_body).__name__})"
-                )
-            html = BeautifulSoup(response_body, "lxml")
-
-            message_element = html.select_one("div.pmessage")
-            if message_element is None:
-                raise exceptions.NoElementException(f"Message element is not found {parse_context}")
-            header_element = message_element.select_one(":scope > div.header")
-            if header_element is None:
-                raise exceptions.NoElementException(f"Message header element is not found {parse_context}")
-
-            user_elements = header_element.select("span.printuser")
-            if len(user_elements) != 2:
-                raise exceptions.NoElementException(f"Expected sender and recipient elements {parse_context}")
-            sender, recipient = user_elements
-
-            subject_element = header_element.select_one("span.subject")
-            body_element = message_element.select_one(":scope > div.body")
-            odate_element = header_element.select_one("span.odate")
-            if subject_element is None:
-                raise exceptions.NoElementException(
-                    f"Message subject element is not found {parse_context}, field=subject"
-                )
-            if body_element is None:
-                raise exceptions.NoElementException(f"Message body element is not found {parse_context}, field=body")
-            if odate_element is None:
-                raise exceptions.NoElementException(f"Message odate element is not found {parse_context}, field=odate")
-
-            try:
-                created_at = odate_parser(odate_element)
-            except ValueError as exc:
-                raise exceptions.NoElementException(
-                    f"Message odate value is malformed {parse_context}, "
-                    f"field=odate, value={_odate_class_value(odate_element)}"
-                ) from exc
-
-            parsed_messages_by_id[message_id] = (
-                _parse_message_user(client, sender, parse_context, "sender"),
-                _parse_message_user(client, recipient, parse_context, "recipient"),
-                subject_element.get_text(" ", strip=True),
-                body_element.get_text(" ", strip=True),
-                created_at,
-            )
+            except Exception as error:
+                failed_by_id[message_id] = error
 
         messages = []
         for message_id in message_ids:
+            if message_id in failed_by_id:
+                failures.append(PrivateMessageFetchFailure(id=message_id, error=failed_by_id[message_id]))
+                continue
             sender, recipient, subject, body, created_at = parsed_messages_by_id[message_id]
             messages.append(
                 PrivateMessage(
@@ -590,7 +647,7 @@ class PrivateMessageCollection(list["PrivateMessage"]):
                 )
             )
 
-        return PrivateMessageCollection(messages)
+        return PrivateMessageCollection(messages, failures=failures)
 
     @staticmethod
     @login_required
@@ -706,7 +763,8 @@ class PrivateMessageCollection(list["PrivateMessage"]):
         cls
             Instance of the calling class
         """
-        return cls(PrivateMessageCollection.from_ids(client, message_ids))
+        collection = PrivateMessageCollection.from_ids(client, message_ids)
+        return cls(collection, failures=collection.failures)
 
     @classmethod
     def _factory_acquire(cls, client: "Client", module_name: str) -> Self:
@@ -731,7 +789,103 @@ class PrivateMessageCollection(list["PrivateMessage"]):
             If not logged in
         """
         client = _validate_private_message_client(client)
-        return cls(PrivateMessageCollection._acquire(client, module_name))
+        collection = PrivateMessageCollection._acquire(client, module_name)
+        return cls(collection, failures=collection.failures)
+
+    @staticmethod
+    @login_required
+    def mark_as_read(client: "Client", message_ids: list[int]) -> None:
+        """
+        Mark messages as read
+
+        Wraps `DashboardMessageAction/setAsReaded` (the misspelling is
+        Wikidot's own event name on the wire and is intentionally kept
+        as-is here; only this Python method name uses correct spelling).
+
+        Parameters
+        ----------
+        client : Client
+            Client instance
+        message_ids : list[int]
+            IDs of the messages to mark as read
+
+        Raises
+        ------
+        LoginRequiredException
+            If not logged in
+        """
+        client.amc_client.request(
+            [
+                {
+                    "action": "DashboardMessageAction",
+                    "event": "setAsReaded",
+                    "selected": message_ids,
+                    "moduleName": "Empty",
+                }
+            ]
+        )
+
+    @staticmethod
+    @login_required
+    def mark_as_unread(client: "Client", message_ids: list[int]) -> None:
+        """
+        Mark messages as unread
+
+        Wraps `DashboardMessageAction/setAsUnreaded`.
+
+        Parameters
+        ----------
+        client : Client
+            Client instance
+        message_ids : list[int]
+            IDs of the messages to mark as unread
+
+        Raises
+        ------
+        LoginRequiredException
+            If not logged in
+        """
+        client.amc_client.request(
+            [
+                {
+                    "action": "DashboardMessageAction",
+                    "event": "setAsUnreaded",
+                    "selected": message_ids,
+                    "moduleName": "Empty",
+                }
+            ]
+        )
+
+    @staticmethod
+    @login_required
+    def remove_messages(client: "Client", message_ids: list[int]) -> None:
+        """
+        Delete messages
+
+        Wraps `DashboardMessageAction/removeMessages`.
+
+        Parameters
+        ----------
+        client : Client
+            Client instance
+        message_ids : list[int]
+            IDs of the messages to delete
+
+        Raises
+        ------
+        LoginRequiredException
+            If not logged in
+        """
+        client.amc_client.request(
+            [
+                {
+                    "action": "DashboardMessageAction",
+                    "event": "removeMessages",
+                    "messages": message_ids,
+                    "moduleName": "Empty",
+                }
+            ]
+        )
 
 
 class PrivateMessageInbox(PrivateMessageCollection):
@@ -913,11 +1067,20 @@ class PrivateMessage:
             If not logged in
         ForbiddenException
             If no permission to access the message
-        IndexError
+        NoElementException
             If message not found
         """
         message_id = _validate_private_message_id(message_id)
-        return PrivateMessageCollection.from_ids(client, [message_id])[0]
+        collection = PrivateMessageCollection.from_ids(client, [message_id])
+        if collection:
+            return collection[0]
+
+        # from_ids is partial-success: a single-message failure comes back
+        # recorded on the collection, not raised, so surface it here
+        for failure in collection.failures:
+            if failure.id == message_id:
+                raise failure.error
+        raise exceptions.NoElementException(f"Message not found: {message_id}")
 
     @staticmethod
     def send(client: "Client", recipient: "User", subject: str, body: str) -> None:
@@ -960,3 +1123,635 @@ class PrivateMessage:
             ]
         )[0]
         _require_private_message_send_action_status(recipient, "send", response.json())
+
+    @staticmethod
+    @login_required
+    def save_draft(client: "Client", subject: str, body: str, recipient: Optional["User"] = None) -> None:
+        """
+        Save a private message draft
+
+        Parameters
+        ----------
+        client : Client
+            Client instance
+        subject : str
+            Draft subject
+        body : str
+            Draft body
+        recipient : User | None, default None
+            Intended recipient. May be omitted (the real form allows a
+            draft with no recipient selected yet)
+
+        Raises
+        ------
+        LoginRequiredException
+            If not logged in
+        """
+        client.amc_client.request(
+            [
+                {
+                    "action": "DashboardMessageAction",
+                    "event": "saveDraft",
+                    "source": body,
+                    "subject": subject,
+                    "moduleName": "Empty",
+                    **omit_falsy(to_user_id=recipient.id if recipient is not None else False),
+                }
+            ]
+        )
+
+    @staticmethod
+    @login_required
+    def check_can_send(client: "Client", user: "AbstractUser") -> None:
+        """
+        Check whether the account is allowed to send a private message to a user
+
+        Wraps `DashboardMessageAction/checkCan`. Does not return a boolean:
+        only the generic no_permission rejection path was confirmed during
+        the investigation, so other rejection reasons (e.g. the recipient's
+        receive-messages setting) may surface as a plain
+        WikidotStatusCodeException instead of ForbiddenException. Treat "no
+        exception raised" as "allowed".
+
+        Parameters
+        ----------
+        client : Client
+            Client instance
+        user : AbstractUser
+            Prospective recipient
+
+        Raises
+        ------
+        LoginRequiredException
+            If not logged in
+        ForbiddenException
+            If sending is not allowed
+        WikidotStatusCodeException
+            If sending is not allowed for a reason other than no_permission
+        """
+        client.amc_client.request(
+            [
+                {
+                    "action": "DashboardMessageAction",
+                    "event": "checkCan",
+                    "userId": user.id,
+                    "moduleName": "Empty",
+                }
+            ]
+        )
+
+    @staticmethod
+    @login_required
+    def preview(client: "Client", subject: str, body: str, recipient: Optional["User"] = None) -> str:
+        """
+        Render a preview of a private message without sending it
+
+        Wraps the `dashboard/messages/DMPreviewModule` module.
+
+        Parameters
+        ----------
+        client : Client
+            Client instance
+        subject : str
+            Message subject
+        body : str
+            Message body
+        recipient : User | None, default None
+            Intended recipient
+
+        Returns
+        -------
+        str
+            Rendered HTML preview
+
+        Raises
+        ------
+        LoginRequiredException
+            If not logged in
+        """
+        response = client.amc_client.request(
+            [
+                {
+                    "moduleName": "dashboard/messages/DMPreviewModule",
+                    "source": body,
+                    "subject": subject,
+                    **omit_falsy(to_user_id=recipient.id if recipient is not None else False),
+                }
+            ]
+        )[0]
+        return require_body(response, "dashboard/messages/DMPreviewModule")
+
+    @staticmethod
+    @login_required
+    def fetch_reply_form_html(client: "Client", reply_message_id: int) -> str:
+        """
+        Fetch the pre-filled "new message" form HTML for replying to a message
+
+        Wraps the `dashboard/messages/DMNewMessageModule` module with
+        `replyMessageId` set, which renders the form with the original
+        sender pre-filled as recipient (`toUserId`/`toUserName` in the
+        rendered HTML). Returns the raw body since the investigation
+        captured the request/response shape but not the specific markup
+        used to extract those pre-filled values.
+
+        Parameters
+        ----------
+        client : Client
+            Client instance
+        reply_message_id : int
+            ID of the message being replied to
+
+        Returns
+        -------
+        str
+            Raw rendered HTML body
+
+        Raises
+        ------
+        LoginRequiredException
+            If not logged in
+        """
+        response = client.amc_client.request(
+            [{"moduleName": "dashboard/messages/DMNewMessageModule", "replyMessageId": reply_message_id}]
+        )[0]
+        return require_body(response, "dashboard/messages/DMNewMessageModule")
+
+    def mark_as_read(self) -> None:
+        """
+        Mark this message as read
+
+        Raises
+        ------
+        LoginRequiredException
+            If not logged in
+        """
+        PrivateMessageCollection.mark_as_read(self.client, [self.id])
+
+    def mark_as_unread(self) -> None:
+        """
+        Mark this message as unread
+
+        Raises
+        ------
+        LoginRequiredException
+            If not logged in
+        """
+        PrivateMessageCollection.mark_as_unread(self.client, [self.id])
+
+    def delete(self) -> None:
+        """
+        Delete this message
+
+        Raises
+        ------
+        LoginRequiredException
+            If not logged in
+        """
+        PrivateMessageCollection.remove_messages(self.client, [self.id])
+
+
+# ----------------------------------------------------------------------
+# Site invitations / applications / contacts (/account/messages tabs)
+#
+# These represent the account's own outgoing/incoming relationships to
+# sites and other users, rendered by dashboard/messages/DM*Module. Row
+# markup for DMApplicationsModule/DMContactsModule was measured 2026-07-29
+# and is parsed into SiteJoinApplication/Contact below (DMApplicationsModule
+# rows follow the same tr.message[data-href] pattern as inbox/sent). Row
+# markup for DMInvitationsModule was not captured (no invitations existed on
+# the investigation account), so its listing function still returns raw
+# rendered HTML.
+# ----------------------------------------------------------------------
+
+
+@login_required
+def get_invitations_html(client: "Client", page: int = 1) -> str:
+    """
+    Fetch a page of the account's pending site invitations (raw HTML)
+
+    Wraps `dashboard/messages/DMInvitationsModule`.
+
+    Parameters
+    ----------
+    client : Client
+        Client instance
+    page : int, default 1
+        Page number
+
+    Returns
+    -------
+    str
+        Raw rendered HTML body
+
+    Raises
+    ------
+    LoginRequiredException
+        If not logged in
+    """
+    response = client.amc_client.request([{"moduleName": "dashboard/messages/DMInvitationsModule", "page": page}])[0]
+    return require_body(response, "dashboard/messages/DMInvitationsModule")
+
+
+@login_required
+def get_invitation_detail_html(client: "Client", item: int) -> str:
+    """
+    Fetch the detail HTML of a single site invitation
+
+    Wraps `dashboard/messages/DMViewInvitationModule`.
+
+    Parameters
+    ----------
+    client : Client
+        Client instance
+    item : int
+        Invitation ID
+
+    Returns
+    -------
+    str
+        Raw rendered HTML body
+
+    Raises
+    ------
+    LoginRequiredException
+        If not logged in
+    """
+    response = client.amc_client.request([{"moduleName": "dashboard/messages/DMViewInvitationModule", "item": item}])[0]
+    return require_body(response, "dashboard/messages/DMViewInvitationModule")
+
+
+@dataclass
+class SiteJoinApplication:
+    """
+    A row of the account's own outgoing site-join applications
+    (dashboard/messages/DMApplicationsModule)
+
+    Distinct from SiteApplication (site_application.py), which is a site
+    admin's view of incoming applications to their own site.
+
+    Row markup was measured 2026-07-29 (see `70_account.md` "一覧モジュールの
+    行マークアップ" / "行の属性"): each row is `tr.message` with
+    `data-href="#/applications/<item_id>"` (the same pattern as the inbox/sent
+    `tr.message[data-href]`), plus `span.from` / `span.subject` /
+    `span.preview` / `span.date > span.odate`. The row does not carry a
+    site_id, so this object cannot drive
+    `DashboardSitesAction/removeApplication` (which takes a site_id, not this
+    item_id) directly; use `ClientSiteAccessor.remove_application(site_id)`
+    with a site_id obtained elsewhere if you need to withdraw an application.
+    Extracting a site_id from `DMViewApplicationModule`'s response was not
+    attempted since that response's structure is unmeasured.
+
+    Attributes
+    ----------
+    client : Client
+        Client instance
+    item_id : int
+        Application ID (tail of `tr.message`'s data-href), usable as the
+        `item` parameter of `DMViewApplicationModule`
+    from_site : str
+        Text of span.from (the site the application was submitted to)
+    subject : str
+        Text of span.subject
+    preview : str
+        Text of span.preview
+    submitted_at : datetime
+        Submission date and time (span.date > span.odate)
+    """
+
+    client: "Client"
+    item_id: int
+    from_site: str
+    subject: str
+    preview: str
+    submitted_at: datetime
+
+    def __str__(self) -> str:
+        """
+        String representation of the object
+
+        Returns
+        -------
+        str
+            String representation of the application
+        """
+        return f"SiteJoinApplication(item_id={self.item_id}, from_site={self.from_site}, subject={self.subject})"
+
+    def fetch_detail_html(self) -> str:
+        """
+        Fetch the detail HTML of this application (DMViewApplicationModule)
+
+        Returns
+        -------
+        str
+            Raw rendered HTML body
+
+        Raises
+        ------
+        LoginRequiredException
+            If not logged in
+        """
+        return get_application_detail_html(self.client, self.item_id)
+
+    @staticmethod
+    def _parse_row(client: "Client", row: Tag) -> "SiteJoinApplication | None":
+        """
+        Internal method to parse a single DMApplicationsModule row
+
+        Parameters
+        ----------
+        client : Client
+            Client instance
+        row : bs4.Tag
+            `tr.message` element to parse
+
+        Returns
+        -------
+        SiteJoinApplication | None
+            Parsed row, or None if a required element is missing
+        """
+        data_href = row.get("data-href")
+        from_elem = row.select_one("span.from")
+        if data_href is None or from_elem is None:
+            return None
+
+        item_id_text = str(data_href).split("/")[-1]
+        if not item_id_text.isdigit():
+            return None
+
+        subject_elem = row.select_one("span.subject")
+        preview_elem = row.select_one("span.preview")
+        odate_elem = row.select_one("span.date span.odate")
+
+        return SiteJoinApplication(
+            client=client,
+            item_id=int(item_id_text),
+            from_site=from_elem.get_text().strip(),
+            subject=subject_elem.get_text().strip() if subject_elem else "",
+            preview=preview_elem.get_text().strip() if preview_elem else "",
+            submitted_at=(odate_parser(odate_elem) if odate_elem else datetime.fromtimestamp(0)),
+        )
+
+
+@login_required
+def get_applications(client: "Client") -> list["SiteJoinApplication"]:
+    """
+    Get all of the account's pending outgoing site join applications
+
+    Wraps `dashboard/messages/DMApplicationsModule`, fetching all pages.
+
+    Parameters
+    ----------
+    client : Client
+        Client instance
+
+    Returns
+    -------
+    list[SiteJoinApplication]
+        All pending applications
+
+    Raises
+    ------
+    LoginRequiredException
+        If not logged in
+    """
+    module_name = "dashboard/messages/DMApplicationsModule"
+    first_response = client.amc_client.request([{"moduleName": module_name}])[0]
+    first_html = BeautifulSoup(require_body(first_response, module_name), "lxml")
+
+    pager: ResultSet[Tag] = first_html.select("div.pager span.target")
+    max_page: int = int(pager[-2].get_text()) if len(pager) > 2 else 1
+
+    applications: list[SiteJoinApplication] = []
+    for row in first_html.select("tr.message"):
+        application = SiteJoinApplication._parse_row(client, row)
+        if application is not None:
+            applications.append(application)
+
+    if max_page > 1:
+        bodies = [{"page": page, "moduleName": module_name} for page in range(2, max_page + 1)]
+        for response in client.amc_client.request(bodies):
+            html = BeautifulSoup(require_body(response, module_name), "lxml")
+            for row in html.select("tr.message"):
+                application = SiteJoinApplication._parse_row(client, row)
+                if application is not None:
+                    applications.append(application)
+
+    return applications
+
+
+@login_required
+def get_application_detail_html(client: "Client", item: int) -> str:
+    """
+    Fetch the detail HTML of a single site join application
+
+    Wraps `dashboard/messages/DMViewApplicationModule`.
+
+    Parameters
+    ----------
+    client : Client
+        Client instance
+    item : int
+        Application ID
+
+    Returns
+    -------
+    str
+        Raw rendered HTML body
+
+    Raises
+    ------
+    LoginRequiredException
+        If not logged in
+    """
+    response = client.amc_client.request([{"moduleName": "dashboard/messages/DMViewApplicationModule", "item": item}])[
+        0
+    ]
+    return require_body(response, "dashboard/messages/DMViewApplicationModule")
+
+
+@dataclass
+class Contact:
+    """
+    A row of the account's contact list (dashboard/messages/DMContactsModule)
+
+    Row markup was measured 2026-07-29 (see `70_account.md` "一覧モジュールの
+    行マークアップ"): each row is a `tr` with
+    `td > span.printuser.avatarhover > a > img.small` and a delete button
+    (`td > a.awesome.red.small`). The user is parsed via the existing
+    printuser parser rather than the delete button, since removal only needs
+    the user ID (ContactsAction/removeContact), which the printuser element
+    already carries.
+
+    Attributes
+    ----------
+    client : Client
+        Client instance
+    user : AbstractUser
+        The contact
+    """
+
+    client: "Client"
+    user: "AbstractUser"
+
+    def __str__(self) -> str:
+        """
+        String representation of the object
+
+        Returns
+        -------
+        str
+            String representation of the contact
+        """
+        return f"Contact(user={self.user})"
+
+    def remove(self) -> None:
+        """
+        Remove this user from the account's contact list
+
+        Raises
+        ------
+        LoginRequiredException
+            If not logged in
+        """
+        remove_contact(self.client, self.user)
+
+
+@login_required
+def get_contacts(client: "Client") -> list["Contact"]:
+    """
+    Get the account's contact list
+
+    Wraps `dashboard/messages/DMContactsModule` (single request; this module
+    is not paginated).
+
+    Parameters
+    ----------
+    client : Client
+        Client instance
+
+    Returns
+    -------
+    list[Contact]
+        All contacts
+
+    Raises
+    ------
+    LoginRequiredException
+        If not logged in
+    """
+    response = client.amc_client.request([{"moduleName": "dashboard/messages/DMContactsModule"}])[0]
+    html = BeautifulSoup(require_body(response, "dashboard/messages/DMContactsModule"), "lxml")
+
+    contacts: list[Contact] = []
+    for row in html.select("tr"):
+        printuser_elem = row.select_one("span.printuser")
+        if printuser_elem is None:
+            continue
+        contacts.append(Contact(client=client, user=user_parser(client, printuser_elem)))
+
+    return contacts
+
+
+@login_required
+def get_contacts_list_html(client: "Client") -> str:
+    """
+    Fetch the contact picker used when composing a new message (raw HTML)
+
+    Wraps `dashboard/messages/DMContactsListModule`.
+
+    Parameters
+    ----------
+    client : Client
+        Client instance
+
+    Returns
+    -------
+    str
+        Raw rendered HTML body
+
+    Raises
+    ------
+    LoginRequiredException
+        If not logged in
+    """
+    response = client.amc_client.request([{"moduleName": "dashboard/messages/DMContactsListModule"}])[0]
+    return require_body(response, "dashboard/messages/DMContactsListModule")
+
+
+@login_required
+def add_contact(client: "Client", user: "AbstractUser") -> None:
+    """
+    Add a user to the account's contact list
+
+    Wraps `ContactsAction/addContact`.
+
+    Parameters
+    ----------
+    client : Client
+        Client instance
+    user : AbstractUser
+        User to add
+
+    Raises
+    ------
+    LoginRequiredException
+        If not logged in
+    """
+    client.amc_client.request(
+        [{"action": "ContactsAction", "event": "addContact", "userId": user.id, "moduleName": "Empty"}]
+    )
+
+
+@login_required
+def remove_contact(client: "Client", user: "AbstractUser") -> None:
+    """
+    Remove a user from the account's contact list
+
+    Wraps `ContactsAction/removeContact`.
+
+    Parameters
+    ----------
+    client : Client
+        Client instance
+    user : AbstractUser
+        User to remove
+
+    Raises
+    ------
+    LoginRequiredException
+        If not logged in
+    """
+    client.amc_client.request(
+        [{"action": "ContactsAction", "event": "removeContact", "userId": user.id, "moduleName": "Empty"}]
+    )
+
+
+@login_required
+def add_contact_via_profile(client: "Client", user: "AbstractUser") -> str:
+    """
+    Add a user to the account's contact list from their profile page
+
+    Wraps `userinfo/UserAddToContactsModule`, a second (module-render-as-
+    action) path to add a contact distinct from ContactsAction/addContact,
+    used from a user's profile ("user:info") page rather than the messages
+    dashboard.
+
+    Parameters
+    ----------
+    client : Client
+        Client instance
+    user : AbstractUser
+        User to add
+
+    Returns
+    -------
+    str
+        Raw rendered HTML body
+
+    Raises
+    ------
+    LoginRequiredException
+        If not logged in
+    """
+    response = client.amc_client.request([{"moduleName": "userinfo/UserAddToContactsModule", "userId": user.id}])[0]
+    return require_body(response, "userinfo/UserAddToContactsModule")
