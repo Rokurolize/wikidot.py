@@ -51,5 +51,6 @@ def extract_page_source_text(source_element: Any) -> str:
     Wikidot wraps each displayed source line with one leading tab. Remove that
     wrapper tab per line while preserving the source text's own blank lines.
     """
-    text = source_element.get_text().removeprefix("\n").removesuffix("\n")
+    raw_text = source_element if isinstance(source_element, str) else source_element.get_text()
+    text = raw_text.removeprefix("\n").removesuffix("\n")
     return "\n".join(line.removeprefix("\t") for line in text.split("\n"))

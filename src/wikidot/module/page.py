@@ -18,10 +18,14 @@ else:  # pragma: no cover - Python <3.12 compatibility branch
     from typing_extensions import TypedDict, Unpack
 
 from ..common import exceptions
+from ..connector.ajax import require_body
+from ..util.amc_body import flag, omit_falsy
 from ..util.parser import odate as odate_parser
+from ..util.parser import page_source as page_source_parser
 from ..util.parser import user as user_parser
 from ..util.parser.html import class_values
 from ..util.requestutil import RequestUtil
+from .page_edit_session import EditMode, PageEditSession
 from .page_revision import PageRevision, PageRevisionCollection
 from .page_source import PageSource, extract_page_source_text
 from .page_votes import PageVote, PageVoteCollection
@@ -1830,11 +1834,8 @@ class PageCollection(list["Page"]):
                         f"(id={first_page.id}, field=body, expected=str, actual={type(body).__name__})"
                     )
                 continue
-            # nbspをスペースに置換
-            body = body.replace("&nbsp;", " ")
-            html = BeautifulSoup(body, "lxml")
-            source_element = html.select_one("div.page-source")
-            if source_element is None:
+            source_text = page_source_parser(body)
+            if source_text is None:
                 if source_error is None:
                     first_page = target_pages_for_id[0]
                     source_error = exceptions.NoElementException(
@@ -1842,7 +1843,7 @@ class PageCollection(list["Page"]):
                         f"(id={first_page.id})"
                     )
                 continue
-            source = extract_page_source_text(source_element)
+            source = extract_page_source_text(source_text)
             for page in target_pages_for_id:
                 page.source = PageSource(page, source)
         if source_error is not None:
@@ -2538,6 +2539,28 @@ class Page:
 
         return self._source
 
+    def get_template_source(self) -> str:
+        """
+        Get this page's source for use as a page-creation template (edit/TemplateSourceModule)
+
+        Distinct from the `source` property: this is the wire endpoint
+        Wikidot uses when populating a new page's editor from a template
+        page (`parentPage`/template selection), not general source
+        retrieval.
+
+        Returns
+        -------
+        str
+            Template source body
+
+        Raises
+        ------
+        ResponseDataException
+            When the response has no "body" field
+        """
+        response = self.site.amc_request([{"moduleName": "edit/TemplateSourceModule", "page_id": self.id}])[0]
+        return require_body(response, "edit/TemplateSourceModule")
+
     @property
     def revisions(self) -> PageRevisionCollection:
         """
@@ -3024,6 +3047,182 @@ class Page:
 
         return self
 
+    def set_meta(self, name: str, content: str, all_pages: bool = False) -> "Page":
+        """
+        Set a single meta tag (WikiPageAction/saveMetaTag)
+
+        Unlike the `metas` property setter (which diffs the whole
+        dictionary against the current state), this sets one tag directly
+        and supports `allPages`, which applies the tag across every page
+        using the same template.
+
+        Parameters
+        ----------
+        name : str
+            Meta tag name
+        content : str
+            Meta tag content
+        all_pages : bool, default False
+            Whether to apply this to all pages sharing the template
+
+        Returns
+        -------
+        Page
+            Self (for method chaining)
+
+        Raises
+        ------
+        LoginRequiredException
+            When not logged in
+        """
+        self.site.client.login_check()
+        self.site.amc_request(
+            [
+                {
+                    "metaName": name,
+                    "metaContent": content,
+                    "action": "WikiPageAction",
+                    "event": "saveMetaTag",
+                    "pageId": self.id,
+                    "moduleName": "edit/EditMetaModule",
+                    **omit_falsy(allPages=flag(all_pages)),
+                }
+            ]
+        )
+        if self._metas is not None:
+            self._metas[name] = content
+        return self
+
+    def delete_meta(self, name: str, all_pages: bool = False) -> "Page":
+        """
+        Delete a single meta tag (WikiPageAction/deleteMetaTag)
+
+        Parameters
+        ----------
+        name : str
+            Meta tag name
+        all_pages : bool, default False
+            Whether to apply this to all pages sharing the template
+
+        Returns
+        -------
+        Page
+            Self (for method chaining)
+
+        Raises
+        ------
+        LoginRequiredException
+            When not logged in
+        """
+        self.site.client.login_check()
+        self.site.amc_request(
+            [
+                {
+                    "metaName": name,
+                    "action": "WikiPageAction",
+                    "event": "deleteMetaTag",
+                    "pageId": self.id,
+                    "moduleName": "edit/EditMetaModule",
+                    **omit_falsy(allPages=flag(all_pages)),
+                }
+            ]
+        )
+        if self._metas is not None:
+            self._metas.pop(name, None)
+        return self
+
+    def get_block_form(self) -> str:
+        """
+        Get the rendered page-block form (pageblock/PageBlockModule)
+
+        Returns
+        -------
+        str
+            Rendered HTML body
+        """
+        response = self.site.amc_request([{"moduleName": "pageblock/PageBlockModule", "page_id": self.id}])[0]
+        return require_body(response, "pageblock/PageBlockModule")
+
+    def set_block(self, block: bool = True) -> "Page":
+        """
+        Set or clear this page's edit-block flag (WikiPageAction/saveBlock)
+
+        A blocked page cannot be edited by non-moderator users.
+
+        Parameters
+        ----------
+        block : bool, default True
+            Whether to block editing
+
+        Returns
+        -------
+        Page
+            Self (for method chaining)
+
+        Raises
+        ------
+        LoginRequiredException
+            When not logged in
+        """
+        self.site.client.login_check()
+        self.site.amc_request(
+            [
+                {
+                    "action": "WikiPageAction",
+                    "event": "saveBlock",
+                    "moduleName": "Empty",
+                    "pageId": self.id,
+                    **omit_falsy(block=flag(block)),
+                }
+            ]
+        )
+        return self
+
+    def get_backlinks(self) -> str:
+        """
+        Get pages linking to this page (backlinks/BacklinksModule)
+
+        Returns the raw HTML rather than a parsed list; the exact markup
+        was not captured during wire-format research (same caveat as
+        get_rename_backlinks(), which uses a different, rename-specific
+        module).
+
+        Returns
+        -------
+        str
+            Rendered HTML body
+        """
+        response = self.site.amc_request([{"moduleName": "backlinks/BacklinksModule", "page_id": self.id}])[0]
+        return require_body(response, "backlinks/BacklinksModule")
+
+    def watch(self) -> None:
+        """
+        Watch this page for changes (WatchAction/watchPage)
+
+        Raises
+        ------
+        LoginRequiredException
+            When not logged in
+        """
+        self.site.client.login_check()
+        self.site.amc_request(
+            [{"action": "WatchAction", "event": "watchPage", "moduleName": "Empty", "pageId": self.id}]
+        )
+
+    def get_watchers(self) -> str:
+        """
+        Get the list of users watching this page (watch/WhoWatchesModule)
+
+        Returns
+        -------
+        str
+            Rendered HTML body
+        """
+        response = self.site.amc_request(
+            [{"moduleName": "watch/WhoWatchesModule", "page_id": self.id, "verbose": True}]
+        )[0]
+        return require_body(response, "watch/WhoWatchesModule")
+
     @staticmethod
     def create_or_edit(
         site: "Site",
@@ -3092,113 +3291,52 @@ class Page:
 
         client.login_check()
 
-        # ページロックを取得しにいく
-        page_lock_request_body = {
-            "mode": "page",
-            "wiki_page": fullname,
-            "moduleName": "edit/PageEditModule",
-        }
-        if force_edit:
-            page_lock_request_body["force_lock"] = "yes"
+        # PageEditSessionがロック取得(edit/PageEditModule)から保存(savePage)、
+        # 未保存時の解放(removePageEditLock)までのライフサイクルを保証する(D5)。
+        # 外部シグネチャは維持しつつ、内部実装だけをセッション経由に置き換える。
+        with PageEditSession(site=site, fullname=fullname, page_id=page_id, force_lock=force_edit) as session:
+            if raise_on_exists and session.is_existing_page:
+                raise exceptions.TargetExistsException(f"Page {fullname} already exists")
 
-        page_lock_responses = _require_page_write_response_count(
-            site,
-            fullname,
-            site.amc_request([page_lock_request_body]),
-            "edit lock",
-            "module=edit/PageEditModule",
-            1,
-        )
-        page_lock_response = page_lock_responses[0]
-        page_lock_response_data = _require_page_edit_lock_response_data(
-            site,
-            fullname,
-            page_lock_response.json(),
-        )
+            if session.is_existing_page and page_id is None:
+                raise ValueError("page_id must be specified when editing existing page")
 
-        is_locked = _validate_page_edit_locked_field(site, fullname, page_lock_response_data)
-        if is_locked or page_lock_response_data.get("other_locks"):
-            raise exceptions.TargetErrorException(
-                f"Page {fullname} is locked or other locks exist",
-            )
+            # save()が例外を投げなければ保存成功。session.__exit__は_savedを見て
+            # 解放要否を判断するため、ここでのフラグ管理は不要
+            session.save(title=title, source=source, comment=comment)
 
-        page_revision_id = _validate_page_edit_revision_id(site, fullname, page_lock_response_data)
+            page = PageCollection.get_by_fullname(site, fullname)
+            if page is None:
+                category, name = PageCollection._split_fullname(fullname)
+                now = datetime.now()
+                page = Page(
+                    site=site,
+                    fullname=fullname,
+                    name=name,
+                    category=category,
+                    title=title,
+                    children_count=0,
+                    comments_count=0,
+                    size=len(source.encode("utf-8")),
+                    rating=0,
+                    votes_count=0,
+                    rating_percent=0.0,
+                    revisions_count=1,
+                    parent_fullname=None,
+                    tags=[],
+                    created_by=PageCollection._current_user_or_placeholder(site),
+                    created_at=now,
+                    updated_by=PageCollection._current_user_or_placeholder(site),
+                    updated_at=now,
+                    commented_by=None,
+                    commented_at=None,
+                    _id=page_id,
+                )
 
-        # ページが存在するか（page_revision_idがあるか）確認
-        is_exist = page_revision_id is not None
-
-        if raise_on_exists and is_exist:
-            raise exceptions.TargetExistsException(f"Page {fullname} already exists")
-
-        if is_exist and page_id is None:
-            raise ValueError("page_id must be specified when editing existing page")
-
-        # lock_idとlock_secretを取得
-        lock_id = _require_page_edit_lock_field(site, fullname, page_lock_response_data, "lock_id")
-        lock_secret = _require_page_edit_lock_field(site, fullname, page_lock_response_data, "lock_secret")
-
-        # ページの作成または編集
-        edit_request_body = {
-            "action": "WikiPageAction",
-            "event": "savePage",
-            "moduleName": "Empty",
-            "mode": "page",
-            "lock_id": lock_id,
-            "lock_secret": lock_secret,
-            "revision_id": page_revision_id if page_revision_id is not None else "",
-            "wiki_page": fullname,
-            "page_id": page_id if page_id is not None else "",
-            "title": title,
-            "source": source,
-            "comments": comment,
-        }
-        save_responses = _require_page_write_response_count(
-            site,
-            fullname,
-            site.amc_request([edit_request_body]),
-            "save",
-            "event=savePage",
-            1,
-        )
-        response = save_responses[0]
-        response_data = response.json()
-        save_status = _require_page_save_status(site, fullname, response_data)
-
-        if save_status != "ok":
-            raise exceptions.WikidotStatusCodeException(f"Failed to create or edit page: {fullname}", save_status)
-
-        page = PageCollection.get_by_fullname(site, fullname)
-        if page is None:
-            category, name = PageCollection._split_fullname(fullname)
-            now = datetime.now()
-            page = Page(
-                site=site,
-                fullname=fullname,
-                name=name,
-                category=category,
-                title=title,
-                children_count=0,
-                comments_count=0,
-                size=len(source.encode("utf-8")),
-                rating=0,
-                votes_count=0,
-                rating_percent=0.0,
-                revisions_count=1,
-                parent_fullname=None,
-                tags=[],
-                created_by=PageCollection._current_user_or_placeholder(site),
-                created_at=now,
-                updated_by=PageCollection._current_user_or_placeholder(site),
-                updated_at=now,
-                commented_by=None,
-                commented_at=None,
-                _id=page_id,
-            )
-
-        if page_id is not None or title:
-            page.title = title
-        page.source = PageSource(page, source)
-        return page
+            if page_id is not None or title:
+                page.title = title
+            page.source = PageSource(page, source)
+            return page
 
     def edit(
         self,
@@ -3272,6 +3410,50 @@ class Page:
         self.source = PageSource(self, source)
         return page
 
+    def open_editor(
+        self,
+        mode: "EditMode" = "page",
+        section: int | None = None,
+        force_lock: bool = False,
+    ) -> PageEditSession:
+        """
+        Open a manual edit session for this page
+
+        Unlike `edit()`, which performs a single create-or-edit round trip,
+        this returns an unopened `PageEditSession` for callers that need
+        access to intermediate operations while the lock is held (preview,
+        diff, synchronize, section/append mode, and_continue, ...). Use it
+        as a context manager so the lock is always released unless save()
+        succeeds:
+
+        >>> with page.open_editor() as ed:
+        ...     preview = ed.preview(source="new content")
+        ...     ed.save(source="new content", comment="edit")
+
+        Parameters
+        ----------
+        mode : Literal["page", "section", "append"], default "page"
+            Edit mode
+        section : int | None, default None
+            Section number to edit. Required when mode is "section"
+        force_lock : bool, default False
+            Whether to forcibly take over a lock held by another user
+
+        Returns
+        -------
+        PageEditSession
+            Unopened edit session (call open() or enter via `with` to
+            acquire the lock)
+        """
+        return PageEditSession(
+            site=self.site,
+            fullname=self.fullname,
+            page_id=self._id,
+            mode=mode,
+            section=section,
+            force_lock=force_lock,
+        )
+
     def commit_tags(self) -> "Page":
         """
         Save tag information for the page
@@ -3315,6 +3497,70 @@ class Page:
         )[0]
         _require_page_metadata_action_status(site, self, "saveTags", response.json())
         return self
+
+    def get_tags_form(self) -> str:
+        """
+        Get the rendered tags editing form (pagetags/PageTagsModule)
+
+        Returns
+        -------
+        str
+            Rendered HTML body
+        """
+        response = self.site.amc_request([{"moduleName": "pagetags/PageTagsModule", "pageId": self.id}])[0]
+        return require_body(response, "pagetags/PageTagsModule")
+
+    def update_tags_by_button(self, tags: str) -> "Page":
+        """
+        Update tags via the quick-tag button UI (WikiPageAction/updateTagsByButton)
+
+        Distinct from commit_tags(): that saves the current `tags`
+        property in full via WikiPageAction/saveTags. This instead mirrors
+        clicking one of Wikidot's own quick-tag buttons
+        (WikiPageAction/updateTagsByButton), which sends whatever tag
+        string the button computed client-side rather than the page's
+        current tag list.
+
+        Parameters
+        ----------
+        tags : str
+            Space-separated tag string to apply
+
+        Returns
+        -------
+        Page
+            Self (for method chaining)
+
+        Raises
+        ------
+        LoginRequiredException
+            When not logged in
+        """
+        self.site.client.login_check()
+        self.site.amc_request(
+            [
+                {
+                    "action": "WikiPageAction",
+                    "event": "updateTagsByButton",
+                    "moduleName": "Empty",
+                    "pageId": self.id,
+                    "tags": tags,
+                }
+            ]
+        )
+        return self
+
+    def get_parent_form(self) -> str:
+        """
+        Get the rendered parent-page selection form (parent/ParentPageModule)
+
+        Returns
+        -------
+        str
+            Rendered HTML body
+        """
+        response = self.site.amc_request([{"moduleName": "parent/ParentPageModule", "page_id": self.id}])[0]
+        return require_body(response, "parent/ParentPageModule")
 
     def set_parent(self, parent_fullname: str | None) -> "Page":
         """
@@ -3367,7 +3613,38 @@ class Page:
         self.parent_fullname = parent_value
         return self
 
-    def rename(self, new_fullname: str) -> "Page":
+    def get_rename_backlinks(self) -> str:
+        """
+        Get pages linking to this page, for building rename()'s fixdeps (rename/RenameBacklinksModule)
+
+        Returns the rendered HTML listing backlink pages with checkboxes;
+        the IDs of the ones a caller wants fixed up are what `rename()`'s
+        `fixdeps` expects. The exact list markup was not captured during
+        wire-format research (only the request/response shape is
+        documented: `{page_id}` in, checked IDs comma-joined into
+        `fixdeps` on rename), so this returns the raw body rather than a
+        parsed ID list; parse the HTML yourself until the markup is
+        confirmed.
+
+        Returns
+        -------
+        str
+            Rendered HTML body listing backlink pages
+
+        Raises
+        ------
+        ResponseDataException
+            When the response has no "body" field
+        """
+        response = self.site.amc_request([{"moduleName": "rename/RenameBacklinksModule", "page_id": self.id}])[0]
+        return require_body(response, "rename/RenameBacklinksModule")
+
+    def rename(
+        self,
+        new_fullname: str,
+        fixdeps: list[int] | None = None,
+        force: bool = False,
+    ) -> "Page":
         """
         Rename the page
 
@@ -3378,6 +3655,12 @@ class Page:
         ----------
         new_fullname : str
             New fullname (e.g., "component:new-name")
+        fixdeps : list[int] | None, default None
+            Backlink page IDs (see get_rename_backlinks()) whose links
+            should be updated to the new name along with the rename
+        force : bool, default False
+            Whether to force the rename despite an active edit lock held
+            by someone else
 
         Returns
         -------
@@ -3389,7 +3672,12 @@ class Page:
         LoginRequiredException
             When not logged in
         WikidotStatusCodeException
-            When renaming the page fails (e.g., when a page with the same name exists)
+            When renaming the page fails (e.g., page_exists/not_allowed/no_new_name)
+        TargetErrorException
+            When the rename did not complete because the page is locked
+            (`locks` in the response) or because backlink dependencies are
+            left unresolved (`leftDeps` in the response, alongside the
+            server-computed `newName`)
         """
         new_fullname = _validate_page_text_field("new_fullname", new_fullname)
         site = _validate_page_site(self.site)
@@ -3410,11 +3698,24 @@ class Page:
                         "moduleName": "Empty",
                         "page_id": page_id,
                         "new_name": new_fullname,
+                        **omit_falsy(
+                            fixdeps=",".join(str(dep_id) for dep_id in fixdeps) if fixdeps else False,
+                            force="yes" if force else False,
+                        ),
                     }
                 ]
             ),
         )[0]
-        _require_page_action_status(site, self, "renamePage", response.json())
+        data = response.json()
+        _require_page_action_status(site, self, "renamePage", data)
+
+        if data.get("locks"):
+            raise exceptions.TargetErrorException(f"Cannot rename page {self.fullname}: page is locked")
+        if data.get("leftDeps"):
+            raise exceptions.TargetErrorException(
+                f"Cannot rename page {self.fullname}: unresolved backlink dependencies remain "
+                f"(newName={data.get('newName')})"
+            )
         self.fullname = new_fullname
         if ":" in new_fullname:
             self.category, self.name = new_fullname.split(":", 1)
