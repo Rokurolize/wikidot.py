@@ -2806,7 +2806,7 @@ class TestSiteFromUnixName:
     """Site.from_unix_name のテスト"""
 
     def test_from_unix_name_ssl_site(self, httpx_mock: HTTPXMock) -> None:
-        """SSL対応サイトを正しく取得できる"""
+        """SSL対応サイトはHTTPSを優先して正しく取得できる"""
         client = create_mock_client()
         html = """
         <html>
@@ -2821,11 +2821,6 @@ class TestSiteFromUnixName:
         </html>
         """
         httpx_mock.add_response(
-            url="http://test-site.wikidot.com",
-            status_code=301,
-            headers={"Location": "https://test-site.wikidot.com"},
-        )
-        httpx_mock.add_response(
             url="https://test-site.wikidot.com",
             text=html,
         )
@@ -2837,6 +2832,7 @@ class TestSiteFromUnixName:
         assert site.unix_name == "test-site"
         assert site.domain == "test-site.wikidot.com"
         assert site.ssl_supported is True
+        assert [str(request.url) for request in httpx_mock.get_requests()] == ["https://test-site.wikidot.com"]
 
     def test_from_unix_name_non_ssl_site(self, httpx_mock: HTTPXMock) -> None:
         """SSL非対応サイトを正しく取得できる"""
@@ -2854,6 +2850,11 @@ class TestSiteFromUnixName:
         </html>
         """
         httpx_mock.add_response(
+            url="https://old-site.wikidot.com",
+            status_code=301,
+            headers={"Location": "http://old-site.wikidot.com"},
+        )
+        httpx_mock.add_response(
             url="http://old-site.wikidot.com",
             text=html,
         )
@@ -2862,6 +2863,93 @@ class TestSiteFromUnixName:
 
         assert site.id == 999
         assert site.ssl_supported is False
+
+    def test_from_unix_name_falls_back_to_http_when_https_fails(self, httpx_mock: HTTPXMock) -> None:
+        """HTTPS接続が失敗した場合のみHTTPへフォールバックして取得する"""
+        client = create_mock_client()
+        client.amc_client.config = AjaxModuleConnectorConfig(attempt_limit=1, retry_interval=0)
+        html = """
+        <html>
+        <head><title>Legacy HTTP Site</title></head>
+        <body>
+        <script>
+            WIKIREQUEST.info.siteId = 999;
+            WIKIREQUEST.info.siteUnixName = "legacy-http";
+            WIKIREQUEST.info.domain = "legacy-http.wikidot.com";
+        </script>
+        </body>
+        </html>
+        """
+        httpx_mock.add_exception(
+            httpx.ConnectError("TLS handshake failed"),
+            url="https://legacy-http.wikidot.com",
+        )
+        httpx_mock.add_response(
+            url="http://legacy-http.wikidot.com",
+            text=html,
+        )
+
+        site = Site.from_unix_name(client, "legacy-http")
+
+        assert site.id == 999
+        assert site.unix_name == "legacy-http"
+        assert site.ssl_supported is False
+        assert [str(request.url) for request in httpx_mock.get_requests()] == [
+            "https://legacy-http.wikidot.com",
+            "http://legacy-http.wikidot.com",
+        ]
+
+    def test_from_unix_name_rejects_http_discovery_unix_name_mismatch(self, httpx_mock: HTTPXMock) -> None:
+        """HTTP discovery metadata cannot redirect the authenticated target site name."""
+        client = create_mock_client()
+        client.amc_client.config = AjaxModuleConnectorConfig(attempt_limit=1, retry_interval=0)
+        html = """
+        <html>
+        <head><title>Spoofed Site</title></head>
+        <body>
+        <script>
+            WIKIREQUEST.info.siteId = 999;
+            WIKIREQUEST.info.siteUnixName = "legacy-site";
+            WIKIREQUEST.info.domain = "legacy-site.wikidot.com";
+        </script>
+        </body>
+        </html>
+        """
+        httpx_mock.add_exception(
+            httpx.ConnectError("TLS unavailable"),
+            url="https://victim-site.wikidot.com",
+        )
+        httpx_mock.add_response(url="http://victim-site.wikidot.com", text=html)
+
+        with pytest.raises(WikidotTransportSecurityException, match="unauthenticated HTTP discovery"):
+            Site.from_unix_name(client, "victim-site")
+
+    def test_from_unix_name_allows_https_discovery_unix_name_mismatch(self, httpx_mock: HTTPXMock) -> None:
+        """HTTPS discovery may still return Wikidot's canonical site UNIX name."""
+        client = create_mock_client()
+        html = """
+        <html>
+        <head><title>Canonical Site</title></head>
+        <body>
+        <script>
+            WIKIREQUEST.info.siteId = 123456;
+            WIKIREQUEST.info.siteUnixName = "canonical-site";
+            WIKIREQUEST.info.domain = "canonical-site.wikidot.com";
+        </script>
+        </body>
+        </html>
+        """
+        httpx_mock.add_response(
+            url="https://alias-site.wikidot.com",
+            status_code=301,
+            headers={"Location": "https://canonical-site.wikidot.com"},
+        )
+        httpx_mock.add_response(url="https://canonical-site.wikidot.com", text=html)
+
+        site = Site.from_unix_name(client, "alias-site")
+
+        assert site.unix_name == "canonical-site"
+        assert site.ssl_supported is True
 
     def test_from_unix_name_private_non_ssl_site(self, httpx_mock: HTTPXMock) -> None:
         """Privateサイトのjoinページが404でも埋め込みサイト識別情報から取得できる"""
@@ -2880,6 +2968,11 @@ class TestSiteFromUnixName:
         </html>
         """
         httpx_mock.add_response(
+            url="https://private-site.wikidot.com",
+            status_code=301,
+            headers={"Location": "http://private-site.wikidot.com"},
+        )
+        httpx_mock.add_response(
             url="http://private-site.wikidot.com",
             status_code=404,
             text=html,
@@ -2892,6 +2985,36 @@ class TestSiteFromUnixName:
         assert site.unix_name == "private-site"
         assert site.domain == "private-site.wikidot.com"
         assert site.ssl_supported is False
+
+    def test_from_unix_name_private_ssl_site(self, httpx_mock: HTTPXMock) -> None:
+        """HTTPS Privateサイトのjoinページが404でも埋め込みサイト識別情報から取得できる"""
+        client = create_mock_client()
+        html = """
+        <html>
+        <head><title>Private SSL Site</title></head>
+        <body>
+        <script>
+            WIKIREQUEST.info.siteId = 5301522;
+            WIKIREQUEST.info.siteUnixName = "private-ssl-site";
+            WIKIREQUEST.info.domain = "private-ssl-site.wikidot.com";
+            WIKIREQUEST.info.requestPageName = "system:join";
+        </script>
+        </body>
+        </html>
+        """
+        httpx_mock.add_response(
+            url="https://private-ssl-site.wikidot.com",
+            status_code=404,
+            text=html,
+        )
+
+        site = Site.from_unix_name(client, "private-ssl-site")
+
+        assert site.id == 5301522
+        assert site.title == "Private SSL Site"
+        assert site.unix_name == "private-ssl-site"
+        assert site.domain == "private-ssl-site.wikidot.com"
+        assert site.ssl_supported is True
 
     def test_from_unix_name_404_with_different_site_identity_is_not_found(self, httpx_mock: HTTPXMock) -> None:
         """別サイトの識別情報を含む404はNotFoundException"""
@@ -2909,7 +3032,7 @@ class TestSiteFromUnixName:
         </html>
         """
         httpx_mock.add_response(
-            url="http://requested-site.wikidot.com",
+            url="https://requested-site.wikidot.com",
             status_code=404,
             text=html,
         )
@@ -2949,7 +3072,7 @@ class TestSiteFromUnixName:
         """存在しないサイトはNotFoundException"""
         client = create_mock_client()
         httpx_mock.add_response(
-            url="http://nonexistent.wikidot.com",
+            url="https://nonexistent.wikidot.com",
             status_code=404,
         )
 
@@ -3013,7 +3136,7 @@ class TestSiteFromUnixName:
         </html>
         """
         httpx_mock.add_response(
-            url="http://bad-site.wikidot.com",
+            url="https://bad-site.wikidot.com",
             text=html,
         )
 
@@ -3038,7 +3161,7 @@ class TestSiteFromUnixName:
         </html>
         """
         httpx_mock.add_response(
-            url="http://bad-site.wikidot.com",
+            url="https://bad-site.wikidot.com",
             text=html,
         )
 
@@ -3065,7 +3188,7 @@ class TestSiteFromUnixName:
         </html>
         """
         httpx_mock.add_response(
-            url="http://bad-site.wikidot.com",
+            url="https://bad-site.wikidot.com",
             text=html,
         )
 
@@ -3094,7 +3217,7 @@ class TestSiteFromUnixName:
         </html>
         """
         httpx_mock.add_response(
-            url="http://bad-site.wikidot.com",
+            url="https://bad-site.wikidot.com",
             text=html,
         )
 
@@ -3121,7 +3244,7 @@ class TestSiteFromUnixName:
         </html>
         """
         httpx_mock.add_response(
-            url="http://no-title.wikidot.com",
+            url="https://no-title.wikidot.com",
             text=html,
         )
 
@@ -3145,7 +3268,7 @@ class TestSiteFromUnixName:
         </html>
         """
         httpx_mock.add_response(
-            url="http://site.wikidot.com",
+            url="https://site.wikidot.com",
             text=html,
         )
 
@@ -3170,7 +3293,7 @@ class TestSiteFromUnixName:
         </html>
         """
         httpx_mock.add_response(
-            url="http://site.wikidot.com",
+            url="https://site.wikidot.com",
             text=html,
         )
 
@@ -3192,7 +3315,7 @@ class TestSiteFromUnixName:
         </html>
         """
         httpx_mock.add_response(
-            url="http://site.wikidot.com",
+            url="https://site.wikidot.com",
             text=html,
         )
 
@@ -3217,7 +3340,7 @@ class TestSiteFromUnixName:
         </html>
         """
         httpx_mock.add_response(
-            url="http://site.wikidot.com",
+            url="https://site.wikidot.com",
             text=html,
         )
 
