@@ -141,7 +141,7 @@ class HTTPAuthentication:
             _local_url(config, "ajax-module-connector.php") or "https://www.wikidot.com/ajax-module-connector.php"
         )
         request_headers = header.get_header()
-        wikidot_token = header.cookie.get("wikidot_token7", 123456)
+        wikidot_token = header.cookie.get("wikidot_token7", "123456")
         with contextlib.suppress(Exception):
             sync_post_with_retry(
                 url=logout_url,

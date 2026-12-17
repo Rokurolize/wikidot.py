@@ -117,5 +117,5 @@ def user_parse(client: "Client", elem: bs4.Tag | str) -> user.AbstractUser:
         id=user_id,
         name=user_name,
         unix_name=user_unix,
-        avatar_url=f"http://www.wikidot.com/avatar.php?userid={user_id}",
+        avatar_url=f"https://www.wikidot.com/avatar.php?userid={user_id}",
     )

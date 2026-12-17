@@ -34,7 +34,8 @@ class TestAjaxRequestHeader:
         assert header.content_type == "application/x-www-form-urlencoded; charset=UTF-8"
         assert header.user_agent == "WikidotPy"
         assert header.referer == "https://www.wikidot.com/"
-        assert header.cookie == {"wikidot_token7": 123456}
+        assert header.cookie == {"wikidot_token7": "123456"}
+        assert isinstance(header.cookie["wikidot_token7"], str)
 
     def test_custom_values(self) -> None:
         """カスタム値が正しく設定される"""
@@ -93,17 +94,29 @@ class TestAjaxRequestHeader:
 
         assert header.cookie["new_cookie"] == "value"
 
-    def test_set_cookie_preserves_integer_and_equals_values(self) -> None:
-        """既存の数値トークン値と=を含む不透明な値は保持される"""
+    def test_set_cookie_coerces_integer_and_preserves_equals_values(self) -> None:
+        """数値トークン値は文字列へ正規化され、=を含む不透明な値は保持される"""
         header = AjaxRequestHeader()
 
         header.set_cookie("wikidot_token7", 987654)
         header.set_cookie("session", "abc=def")
 
-        assert header.cookie["wikidot_token7"] == 987654
+        assert header.cookie["wikidot_token7"] == "987654"
         assert header.cookie["session"] == "abc=def"
         assert "wikidot_token7=987654" in header.get_header()["Cookie"]
         assert "session=abc=def" in header.get_header()["Cookie"]
+
+    def test_cookie_dict_is_directly_accepted_by_httpx(self) -> None:
+        """header.cookieはそのままhttpxのcookies引数へ渡せる文字列辞書である"""
+        header = AjaxRequestHeader(cookie={"session": "abc123", "numeric": 42})
+
+        cookies = httpx.Cookies(header.cookie)
+        request = httpx.Request("GET", "https://www.wikidot.com/", cookies=header.cookie)
+
+        assert cookies.get("wikidot_token7") == "123456"
+        assert cookies.get("session") == "abc123"
+        assert cookies.get("numeric") == "42"
+        assert "wikidot_token7=123456" in request.headers["cookie"]
 
     @pytest.mark.parametrize("name", ["", " ", "bad name", "bad=name", "bad;name", "bad\nname"])
     def test_set_cookie_rejects_invalid_cookie_names_without_mutating_header(self, name: str) -> None:
@@ -156,7 +169,7 @@ class TestAjaxRequestHeader:
 
         header.delete_cookie("missing")
 
-        assert header.cookie == {"wikidot_token7": 123456}
+        assert header.cookie == {"wikidot_token7": "123456"}
 
     def test_get_header(self) -> None:
         """HTTPヘッダ辞書を取得できる"""
@@ -456,6 +469,75 @@ class TestAjaxModuleConnectorClientInit:
 
         with pytest.raises(NotFoundException):
             AjaxModuleConnectorClient(site_name="nonexistent")
+
+    def test_private_site_404_with_matching_identity_is_recognized(self, httpx_mock: HTTPXMock) -> None:
+        """Privateサイトの404応答でも一致するWIKIREQUEST情報があれば存在かつSSL対応と判定する"""
+        html = """
+        <html>
+        <head><title>Private Site</title></head>
+        <body>
+        <script>
+            WIKIREQUEST.info.siteId = 5301522;
+            WIKIREQUEST.info.siteUnixName = "private-site";
+            WIKIREQUEST.info.domain = "private-site.wikidot.com";
+            WIKIREQUEST.info.requestPageName = "system:join";
+        </script>
+        </body>
+        </html>
+        """
+        httpx_mock.add_response(
+            url="https://private-site.wikidot.com",
+            status_code=404,
+            text=html,
+        )
+
+        client = AjaxModuleConnectorClient(site_name="private-site")
+
+        assert client.ssl_supported is True
+
+    def test_404_with_different_site_identity_raises_not_found(self, httpx_mock: HTTPXMock) -> None:
+        """別サイトの識別情報を含む404はNotFoundException"""
+        html = """
+        <html>
+        <head><title>Different Site</title></head>
+        <body>
+        <script>
+            WIKIREQUEST.info.siteId = 123456;
+            WIKIREQUEST.info.siteUnixName = "different-site";
+        </script>
+        </body>
+        </html>
+        """
+        httpx_mock.add_response(
+            url="https://requested-site.wikidot.com",
+            status_code=404,
+            text=html,
+        )
+
+        with pytest.raises(NotFoundException):
+            AjaxModuleConnectorClient(site_name="requested-site")
+
+    def test_404_with_malformed_site_id_raises_not_found(self, httpx_mock: HTTPXMock) -> None:
+        """siteIdが数値でない404はNotFoundException"""
+        html = """
+        <html>
+        <head><title>Broken Site</title></head>
+        <body>
+        <script>
+            WIKIREQUEST.info.siteId = invalid;
+            WIKIREQUEST.info.siteUnixName = "private-site";
+        </script>
+        </body>
+        </html>
+        """
+        httpx_mock.add_response(
+            url="https://private-site.wikidot.com",
+            status_code=404,
+            text=html,
+        )
+
+        with pytest.raises(NotFoundException):
+            AjaxModuleConnectorClient(site_name="private-site")
 
     def test_invalid_site_name_rejected_before_request(self, httpx_mock: HTTPXMock) -> None:
         """ホストを逸脱し得るsite_nameはリクエスト前に拒否する"""
