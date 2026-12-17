@@ -10,6 +10,7 @@ import asyncio
 import ipaddress
 import json.decoder
 import math
+import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, overload
 from urllib.parse import urljoin, urlsplit, urlunsplit
@@ -48,11 +49,22 @@ def _validate_cookie_name(name: object) -> str:
     return name
 
 
-def _validate_cookie_value(value: object) -> object:
+def _validate_cookie_value(value: object) -> str:
     serialized = str(value)
     if any(char.isspace() or char == ";" for char in serialized):
         raise ValueError("cookie value must serialize without whitespace or ';'")
-    return value
+    return serialized
+
+
+def _has_matching_site_identity(source: str, site_name: str) -> bool:
+    id_match = re.search(r"WIKIREQUEST\.info\.siteId\s*=\s*([^;]*);", source)
+    unix_name_match = re.search(r'WIKIREQUEST\.info\.siteUnixName\s*=\s*"(.*?)";', source)
+    return (
+        id_match is not None
+        and re.fullmatch(r"[0-9]+", id_match.group(1).strip()) is not None
+        and unix_name_match is not None
+        and unix_name_match.group(1) == site_name
+    )
 
 
 def _validate_cookie_dict(cookie: object) -> dict[Any, Any]:
@@ -114,7 +126,7 @@ class AjaxRequestHeader:
         self.referer: str = (
             "https://www.wikidot.com/" if referer is None else _validate_header_value("referer", referer)
         )
-        self.cookie: dict[str, Any] = {"wikidot_token7": 123456}
+        self.cookie: dict[str, str] = {"wikidot_token7": "123456"}
         self.cookie.update(
             {
                 _validate_cookie_name(name): _validate_cookie_value(value)
@@ -612,8 +624,11 @@ class AjaxModuleConnectorClient:
                 f"Cannot determine a safe transport for Wikidot site: {self.site_name}"
             ) from exc
 
-        # Raise exception if not found
+        # Private sites return their join page with HTTP 404 to anonymous requests.
+        # Recognize the site when the HTTPS 404 response embeds a matching site identity.
         if response.status_code == httpx.codes.NOT_FOUND:
+            if _has_matching_site_identity(response.text, self.site_name):
+                return True
             raise NotFoundException(f"Site is not found: {self.site_name}.wikidot.com")
 
         if response.status_code >= 400:
@@ -733,7 +748,7 @@ class AjaxModuleConnectorClient:
         cookie = header.cookie
         if not isinstance(cookie, dict):
             raise ValueError("cookie must be a dictionary")
-        wikidot_token: Any = cookie.get("wikidot_token7", 123456)
+        wikidot_token: Any = cookie.get("wikidot_token7", "123456")
         has_session_cookie = _has_session_cookie(cookie)
 
         request_url = _local_url(self.config, "ajax-module-connector.php")
@@ -1062,7 +1077,7 @@ class AjaxModuleConnectorClient:
             "event": "uploadFile",
             "page_id": page_id,
             "source": "multiflash",
-            "wikidot_token7": 123456,
+            "wikidot_token7": "123456",
         }
         if multikey is not None:
             data["multikey"] = multikey

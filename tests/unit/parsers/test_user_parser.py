@@ -27,7 +27,7 @@ class TestUserParserRegularUser:
         assert result.name == "test-user"
         assert result.unix_name == "test-user"
         # パーサーはIDからavatar_urlを生成する
-        assert result.avatar_url == "http://www.wikidot.com/avatar.php?userid=12345"
+        assert result.avatar_url == "https://www.wikidot.com/avatar.php?userid=12345"
 
     def test_parse_user_extracts_onclick_id(self, mock_client_no_http: MagicMock) -> None:
         """onclick属性からユーザーIDを抽出できる"""

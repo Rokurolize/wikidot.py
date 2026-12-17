@@ -1536,22 +1536,47 @@ class Site:
             When an error occurs during site information parsing
         """
         StringUtil.validate_site_unix_name(unix_name)
+        requested_unix_name = unix_name
         client = _validate_site_lookup_client(client)
 
         # サイト情報を取得
         # リダイレクトには従う、リトライ付き
         config = _validate_site_config_object(client.amc_client.config)
-        site_url = _local_url(config, "") or f"http://{unix_name}.wikidot.com"
-        response = sync_get_with_retry(
-            site_url,
-            timeout=config.request_timeout,
-            attempt_limit=config.attempt_limit,
-            retry_interval=config.retry_interval,
-            max_backoff=config.max_backoff,
-            backoff_factor=config.backoff_factor,
-            follow_redirects=True,
-            raise_for_status=False,
-        )
+        local_url = _local_url(config, "")
+        if local_url is not None:
+            response = sync_get_with_retry(
+                local_url,
+                timeout=config.request_timeout,
+                attempt_limit=config.attempt_limit,
+                retry_interval=config.retry_interval,
+                max_backoff=config.max_backoff,
+                backoff_factor=config.backoff_factor,
+                follow_redirects=True,
+                raise_for_status=False,
+            )
+        else:
+            try:
+                response = sync_get_with_retry(
+                    f"https://{unix_name}.wikidot.com",
+                    timeout=config.request_timeout,
+                    attempt_limit=config.attempt_limit,
+                    retry_interval=config.retry_interval,
+                    max_backoff=config.max_backoff,
+                    backoff_factor=config.backoff_factor,
+                    follow_redirects=True,
+                    raise_for_status=False,
+                )
+            except httpx.RequestError:
+                response = sync_get_with_retry(
+                    f"http://{unix_name}.wikidot.com",
+                    timeout=config.request_timeout,
+                    attempt_limit=config.attempt_limit,
+                    retry_interval=config.retry_interval,
+                    max_backoff=config.max_backoff,
+                    backoff_factor=config.backoff_factor,
+                    follow_redirects=True,
+                    raise_for_status=False,
+                )
 
         source = response.text
 
@@ -1603,6 +1628,11 @@ class Site:
 
         # SSL対応チェック
         ssl_supported = str(response.url).startswith("https")
+        if not ssl_supported and unix_name != requested_unix_name:
+            raise exceptions.WikidotTransportSecurityException(
+                "Refusing to trust site metadata from unauthenticated HTTP discovery when "
+                "the returned site UNIX name differs from the requested site."
+            )
 
         return Site(
             client=client,
