@@ -1054,7 +1054,9 @@ class AjaxModuleConnectorClient:
         The multipart body must let httpx generate its own
         `multipart/form-data; boundary=...` Content-Type; reusing the AMC
         form-urlencoded Content-Type corrupts the body and makes the server
-        return an empty status.
+        return an empty status. Like `request()`, this enforces the
+        `allow_insecure_session_transport_for` opt-in and refuses to send a
+        session cookie over plaintext HTTP without an exact-site opt-in.
 
         Parameters
         ----------
@@ -1091,16 +1093,40 @@ class AjaxModuleConnectorClient:
             If the server returns any other non-ok status (for example
             "size_error", "zero_size", or "error"); `status_code` holds
             the server status and `response` holds the parsed fields
+        WikidotTransportSecurityException
+            If a session cookie would be sent over HTTP without the
+            exact-site `allow_insecure_session_transport_for` opt-in, or
+            the upload endpoint redirects
         """
         site_name = site_name if site_name is not None else self.site_name
         site_ssl_supported = site_ssl_supported if site_ssl_supported is not None else self.ssl_supported
-
-        url = f"http{'s' if site_ssl_supported else ''}://{site_name}.wikidot.com/default--flow/files__UploadTarget"
+        StringUtil.validate_site_unix_name(site_name)
+        site_ssl_supported = _validate_site_ssl_supported(site_ssl_supported)
 
         cookie = self.header.cookie
         if not isinstance(cookie, dict):
             raise ValueError("cookie must be a dictionary")
         wikidot_token: Any = cookie.get("wikidot_token7", "123456")
+        has_session_cookie = _has_session_cookie(cookie)
+
+        allow_insecure_session_transport_for = _validate_optional_insecure_transport_site(
+            self.config.allow_insecure_session_transport_for
+        )
+        request_url = _local_url(self.config, "default--flow/files__UploadTarget")
+        trust_env = True
+        if request_url is None:
+            if has_session_cookie and not site_ssl_supported and allow_insecure_session_transport_for != site_name:
+                raise WikidotTransportSecurityException(
+                    "Refusing to send WIKIDOT_SESSION_ID over HTTP. "
+                    "Set AjaxModuleConnectorConfig(allow_insecure_session_transport_for='<site-unix-name>') "
+                    "only for the exact HTTP-only Wikidot site whose plaintext risk is explicitly accepted."
+                )
+            scheme = "https" if site_ssl_supported else "http"
+            request_url = f"{scheme}://{site_name}.wikidot.com/default--flow/files__UploadTarget"
+            if has_session_cookie and scheme == "http":
+                trust_env = False
+        else:
+            trust_env = False
 
         data: dict[str, Any] = {
             "action": "FileAction",
@@ -1118,14 +1144,16 @@ class AjaxModuleConnectorClient:
         headers.pop("Content-Type", None)
 
         async def _upload() -> httpx.Response:
-            async with httpx.AsyncClient() as client:
+            async with httpx.AsyncClient(follow_redirects=False, trust_env=trust_env) as client:
                 response = await client.post(
-                    url,
+                    request_url,
                     headers=headers,
                     data=data,
                     files={"userfile": (filename, content)},
                     timeout=self.config.request_timeout,
                 )
+                if 300 <= response.status_code < 400:
+                    raise WikidotTransportSecurityException(f"Upload redirect refused for Wikidot site: {site_name}")
                 response.raise_for_status()
                 return response
 

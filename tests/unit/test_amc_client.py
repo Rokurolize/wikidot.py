@@ -1919,3 +1919,101 @@ window.parent.WIKIDOT.modules.PageUploadModule.listeners.fileUploaded("", "");
                 site_name="test-site",
                 site_ssl_supported=True,
             )
+
+    def test_upload_file_rejects_http_without_explicit_opt_in(self, httpx_mock: HTTPXMock) -> None:
+        """セッションCookieを平文送信するアップロードは通信前に拒否する"""
+        client = AjaxModuleConnectorClient(site_name="www")
+        client.header.set_cookie("WIKIDOT_SESSION_ID", "secret-session")
+
+        with pytest.raises(WikidotTransportSecurityException, match="allow_insecure_session_transport_for"):
+            client.upload_file(
+                page_id=1,
+                filename="a.txt",
+                content=b"hello",
+                site_name="test-site",
+                site_ssl_supported=False,
+            )
+
+        assert httpx_mock.get_requests() == []
+
+    def test_upload_file_allows_http_with_explicit_opt_in(self, httpx_mock: HTTPXMock) -> None:
+        """明示的に許可した場合だけHTTP-only Wikidotへアップロードできる"""
+        request_url = "http://test-site.wikidot.com/default--flow/files__UploadTarget"
+        httpx_mock.add_response(url=request_url, text=self.SUCCESS_HTML)
+        config = AjaxModuleConnectorConfig(allow_insecure_session_transport_for="test-site")
+        client = AjaxModuleConnectorClient(site_name="www", config=config)
+        client.header.set_cookie("WIKIDOT_SESSION_ID", "secret-session")
+
+        real_async_client = httpx.AsyncClient
+        with patch("wikidot.connector.ajax.httpx.AsyncClient", side_effect=real_async_client) as async_client:
+            result = client.upload_file(
+                page_id=1,
+                filename="a.txt",
+                content=b"hello",
+                site_name="test-site",
+                site_ssl_supported=False,
+            )
+
+        assert result == {"status": "ok", "message": "", "filename": ""}
+        request = httpx_mock.get_requests()[0]
+        assert str(request.url) == request_url
+        assert "WIKIDOT_SESSION_ID=secret-session" in request.headers["Cookie"]
+        assert async_client.call_args.kwargs == {"follow_redirects": False, "trust_env": False}
+
+    def test_upload_file_http_authorization_is_exact_site_match(self, httpx_mock: HTTPXMock) -> None:
+        """サイトAへの平文許可はサイトBへのアップロードを許可しない"""
+        config = AjaxModuleConnectorConfig(allow_insecure_session_transport_for="allowed-site")
+        client = AjaxModuleConnectorClient(site_name="www", config=config)
+        client.header.set_cookie("WIKIDOT_SESSION_ID", "secret-session")
+
+        with pytest.raises(WikidotTransportSecurityException, match="Refusing to send"):
+            client.upload_file(
+                page_id=1,
+                filename="a.txt",
+                content=b"hello",
+                site_name="other-site",
+                site_ssl_supported=False,
+            )
+
+        assert httpx_mock.get_requests() == []
+
+    def test_upload_file_uses_explicit_local_base_url(self, httpx_mock: HTTPXMock) -> None:
+        """loopback overrideは外部HTTP許可とは独立して既存挙動を保つ"""
+        request_url = "http://127.0.0.1:4173/default--flow/files__UploadTarget"
+        httpx_mock.add_response(url=request_url, text=self.SUCCESS_HTML)
+        config = AjaxModuleConnectorConfig(local_base_url="http://127.0.0.1:4173")
+        client = AjaxModuleConnectorClient(site_name="www", config=config)
+        client.header.set_cookie("WIKIDOT_SESSION_ID", "secret-session")
+
+        real_async_client = httpx.AsyncClient
+        with patch("wikidot.connector.ajax.httpx.AsyncClient", side_effect=real_async_client) as async_client:
+            result = client.upload_file(
+                page_id=1,
+                filename="a.txt",
+                content=b"hello",
+                site_name="test-site",
+                site_ssl_supported=True,
+            )
+
+        assert result == {"status": "ok", "message": "", "filename": ""}
+        assert str(httpx_mock.get_requests()[0].url) == request_url
+        assert async_client.call_args.kwargs == {"follow_redirects": False, "trust_env": False}
+
+    def test_upload_file_refuses_redirect(self, httpx_mock: HTTPXMock) -> None:
+        """アップロード先のリダイレクトは認証情報を追従せず拒否する"""
+        httpx_mock.add_response(
+            url="https://test-site.wikidot.com/default--flow/files__UploadTarget",
+            status_code=302,
+            headers={"Location": "http://other.invalid/"},
+        )
+        client = AjaxModuleConnectorClient(site_name="www")
+        client.header.set_cookie("WIKIDOT_SESSION_ID", "secret-session")
+
+        with pytest.raises(WikidotTransportSecurityException, match="Upload redirect refused"):
+            client.upload_file(
+                page_id=1,
+                filename="a.txt",
+                content=b"hello",
+                site_name="test-site",
+                site_ssl_supported=True,
+            )

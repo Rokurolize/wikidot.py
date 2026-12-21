@@ -1393,6 +1393,46 @@ class TestPageFileCollectionActions:
             site_ssl_supported=True,
             multikey="mk1",
         )
+        assert page._files is None
+
+    def test_upload_invalidates_cached_page_files(self):
+        """アップロード成功後はpage.filesキャッシュを破棄して次回再取得する"""
+        page = _page()
+        client = cast(Any, page.site.client)
+        client.amc_client = MagicMock()
+        client.amc_client.upload_file.return_value = {"status": "ok", "message": "", "filename": ""}
+
+        empty_response = MagicMock()
+        empty_response.json.return_value = {"body": "<div>No files</div>"}
+        refreshed_response = MagicMock()
+        refreshed_response.json.return_value = {
+            "body": """
+                <table class="page-files">
+                    <tbody>
+                        <tr id="file-row-200">
+                            <td><a href="/local--files/test-page/notes.txt">notes.txt</a></td>
+                            <td><span title="text/plain">TXT</span></td>
+                            <td>7 Bytes</td>
+                        </tr>
+                    </tbody>
+                </table>
+            """
+        }
+        site = cast(Any, page.site)
+        site.amc_request_with_retry = MagicMock(side_effect=[(empty_response,), (refreshed_response,)])
+
+        initial = page.files
+        assert len(initial) == 0
+        assert page._files is initial
+
+        result = PageFileCollection.upload(page, "notes.txt", b"content")
+
+        assert result == {"status": "ok", "message": "", "filename": ""}
+        assert page._files is None
+        refreshed = page.files
+        assert refreshed is not initial
+        assert refreshed.find_by_name("notes.txt") is not None
+        assert site.amc_request_with_retry.call_count == 2
 
 
 class TestPageFileForms:
