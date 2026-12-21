@@ -521,13 +521,20 @@ def _encode_amc_body(body: dict[str, Any]) -> dict[str, Any]:
 
 def _parse_upload_target_response(html: str) -> dict[str, str]:
     """
-    Parse the HTML fragment returned by /default--flow/files__UploadTarget
+    Parse the HTML page returned by /default--flow/files__UploadTarget
 
-    UNVERIFIED AGAINST A LIVE WIKIDOT INSTANCE. This endpoint does not
-    respond with the usual AMC JSON envelope; per 10_transport.md (wire
-    format research based on reading Wikidot's client-side JS, not an
-    observed live upload) it returns an HTML fragment of the shape
-    `<div id="status">ok</div><div id="message">..</div><div id="filename">..</div>`.
+    Verified against live Wikidot (sandbox-for-codex.wikidot.com) on
+    2026-12-22. This endpoint does not respond with the usual AMC JSON
+    envelope: it returns a full HTML page with
+    `<div id="status">`, `<div id="message">`, `<div id="filename">`, and
+    a script calling
+    `window.parent.WIKIDOT.modules.PageUploadModule.listeners.fileUploaded`.
+    A successful upload has `status=ok` with empty `message` and
+    `filename`; failures use a non-ok status such as `no_permission`,
+    `size_error`, `zero_size`, or `error`, with the reason in `message`.
+    A malformed request can return HTTP 200 with all three elements empty,
+    so an absent or empty status is treated as a response error instead of
+    being returned as silent empty fields.
 
     Parameters
     ----------
@@ -539,6 +546,11 @@ def _parse_upload_target_response(html: str) -> dict[str, str]:
     dict[str, str]
         Values keyed by "status" / "message" / "filename", for whichever
         of those elements were present in the response
+
+    Raises
+    ------
+    ResponseDataException
+        If the response has no non-empty status field
     """
     soup = BeautifulSoup(html, "lxml")
     result: dict[str, str] = {}
@@ -546,6 +558,8 @@ def _parse_upload_target_response(html: str) -> dict[str, str]:
         elem = soup.select_one(f"#{key}")
         if elem is not None:
             result[key] = elem.get_text().strip()
+    if not result.get("status"):
+        raise ResponseDataException("Upload response is missing a non-empty status field")
     return result
 
 
@@ -1029,18 +1043,20 @@ class AjaxModuleConnectorClient:
         """
         Upload a file to a page via the multipart upload endpoint
 
-        UNVERIFIED AGAINST A LIVE WIKIDOT INSTANCE. This is a separate
-        wire path from `request()`: it posts multipart/form-data to
-        `/default--flow/files__UploadTarget` (not ajax-module-connector.php)
-        and gets back an HTML fragment, not the usual AMC JSON envelope, so
-        it cannot go through `request()`'s JSON parsing. The endpoint,
-        parameters (`action=FileAction`, `event=uploadFile`, `page_id`,
-        `source=multiflash`, `multikey?`, file under the `userfile` field),
-        and response shape were all determined by reading Wikidot's
-        client-side JS, not by observing a real upload -- see 30_plan.md D8
-        and 32_tasks.md Task 3-5b in the sibling wikidot.py repo's memory
-        directory. Confirm against a real site before relying on this for
-        anything important.
+        Verified against live Wikidot (sandbox-for-codex.wikidot.com) on
+        2026-12-22. This is a separate wire path from `request()`: it posts
+        multipart/form-data to `/default--flow/files__UploadTarget` (not
+        ajax-module-connector.php) and gets back an HTML page, not the usual
+        AMC JSON envelope, so it cannot go through `request()`'s JSON
+        parsing. Fields are `action=FileAction`, `event=uploadFile`,
+        `page_id`, `source=multiflash`, `wikidot_token7` (the session
+        cookie's value), optional `multikey`, and the file under `userfile`.
+        The multipart body must let httpx generate its own
+        `multipart/form-data; boundary=...` Content-Type; reusing the AMC
+        form-urlencoded Content-Type corrupts the body and makes the server
+        return an empty status. Like `request()`, this enforces the
+        `allow_insecure_session_transport_for` opt-in and refuses to send a
+        session cookie over plaintext HTTP without an exact-site opt-in.
 
         Parameters
         ----------
@@ -1065,34 +1081,94 @@ class AjaxModuleConnectorClient:
         -------
         dict[str, str]
             Parsed response fields among "status" / "message" / "filename"
-            (see _parse_upload_target_response)
+            (see _parse_upload_target_response); status is always "ok"
+
+        Raises
+        ------
+        ResponseDataException
+            If the response has no non-empty status field
+        ForbiddenException
+            If the server returns status "no_permission"
+        WikidotStatusCodeException
+            If the server returns any other non-ok status (for example
+            "size_error", "zero_size", or "error"); `status_code` holds
+            the server status and `response` holds the parsed fields
+        WikidotTransportSecurityException
+            If a session cookie would be sent over HTTP without the
+            exact-site `allow_insecure_session_transport_for` opt-in, or
+            the upload endpoint redirects
         """
         site_name = site_name if site_name is not None else self.site_name
         site_ssl_supported = site_ssl_supported if site_ssl_supported is not None else self.ssl_supported
+        StringUtil.validate_site_unix_name(site_name)
+        site_ssl_supported = _validate_site_ssl_supported(site_ssl_supported)
 
-        url = f"http{'s' if site_ssl_supported else ''}://{site_name}.wikidot.com/default--flow/files__UploadTarget"
+        cookie = self.header.cookie
+        if not isinstance(cookie, dict):
+            raise ValueError("cookie must be a dictionary")
+        wikidot_token: Any = cookie.get("wikidot_token7", "123456")
+        has_session_cookie = _has_session_cookie(cookie)
+
+        allow_insecure_session_transport_for = _validate_optional_insecure_transport_site(
+            self.config.allow_insecure_session_transport_for
+        )
+        request_url = _local_url(self.config, "default--flow/files__UploadTarget")
+        trust_env = True
+        if request_url is None:
+            if has_session_cookie and not site_ssl_supported and allow_insecure_session_transport_for != site_name:
+                raise WikidotTransportSecurityException(
+                    "Refusing to send WIKIDOT_SESSION_ID over HTTP. "
+                    "Set AjaxModuleConnectorConfig(allow_insecure_session_transport_for='<site-unix-name>') "
+                    "only for the exact HTTP-only Wikidot site whose plaintext risk is explicitly accepted."
+                )
+            scheme = "https" if site_ssl_supported else "http"
+            request_url = f"{scheme}://{site_name}.wikidot.com/default--flow/files__UploadTarget"
+            if has_session_cookie and scheme == "http":
+                trust_env = False
+        else:
+            trust_env = False
 
         data: dict[str, Any] = {
             "action": "FileAction",
             "event": "uploadFile",
             "page_id": page_id,
             "source": "multiflash",
-            "wikidot_token7": "123456",
+            "wikidot_token7": wikidot_token,
         }
         if multikey is not None:
             data["multikey"] = multikey
 
+        # The shared AMC header is form-urlencoded; for multipart uploads
+        # httpx must add its own multipart/form-data boundary instead.
+        headers = self.header.get_header()
+        headers.pop("Content-Type", None)
+
         async def _upload() -> httpx.Response:
-            async with httpx.AsyncClient() as client:
+            async with httpx.AsyncClient(follow_redirects=False, trust_env=trust_env) as client:
                 response = await client.post(
-                    url,
-                    headers=self.header.get_header(),
+                    request_url,
+                    headers=headers,
                     data=data,
                     files={"userfile": (filename, content)},
                     timeout=self.config.request_timeout,
                 )
+                if 300 <= response.status_code < 400:
+                    raise WikidotTransportSecurityException(f"Upload redirect refused for Wikidot site: {site_name}")
                 response.raise_for_status()
                 return response
 
         response = run_coroutine(_upload())
-        return _parse_upload_target_response(response.text)
+        result = _parse_upload_target_response(response.text)
+        status = result["status"]
+        if status == "no_permission":
+            permission_message = result.get("message") or status
+            raise ForbiddenException(f"File upload failed: {permission_message}")
+        if status != "ok":
+            error_message = result.get("message")
+            detail = f": {error_message}" if error_message else ""
+            raise WikidotStatusCodeException(
+                f'File upload failed with status: "{status}"{detail}',
+                status,
+                result,
+            )
+        return result

@@ -57,6 +57,29 @@ class TestHTTPAuthentication:
         assert kwargs["raise_for_status"] is False
         mock_client.amc_client.header.set_cookie.assert_called_once_with("WIKIDOT_SESSION_ID", "test-session-id")
 
+    def test_login_captures_session_token7_and_omits_placeholder_cookie(self):
+        """ログインはプレースホルダーtoken Cookieを送らず、実tokenを保存する"""
+        mock_client = self._mock_client()
+        header = AjaxRequestHeader()
+        mock_client.amc_client.header = header
+
+        mock_response = MagicMock()
+        mock_response.status_code = httpx.codes.OK
+        mock_response.text = "Signing in..."
+        mock_response.cookies = {
+            "WIKIDOT_SESSION_ID": "test-session-id",
+            "wikidot_token7": "real-session-token",
+        }
+
+        with patch("wikidot.module.auth.sync_post_with_retry", return_value=mock_response) as mock_post:
+            HTTPAuthentication.login(mock_client, "test-user", "test-password")
+
+        headers = mock_post.call_args.kwargs["headers"]
+        assert "Cookie" not in headers
+        assert "wikidot_token7" not in str(headers)
+        assert header.cookie["WIKIDOT_SESSION_ID"] == "test-session-id"
+        assert header.cookie["wikidot_token7"] == "real-session-token"
+
     def test_login_uses_explicit_local_base_url(self):
         """明示されたローカルベースURLのログイン画面へ送信する"""
         mock_client = self._mock_client()

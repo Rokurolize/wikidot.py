@@ -437,7 +437,7 @@ class PageFileCollection(list["PageFile"]):
         Get the rendered file upload form for a page (files/FileUploadModule)
 
         Returns the HTML form only; the actual upload goes through the
-        separate multipart endpoint (see page_file_upload.py / D8 Task 3-5b),
+        separate multipart endpoint (see PageFileCollection.upload),
         not this module.
 
         Parameters
@@ -488,11 +488,12 @@ class PageFileCollection(list["PageFile"]):
         """
         Upload a file to a page (multipart, /default--flow/files__UploadTarget)
 
-        UNVERIFIED AGAINST A LIVE WIKIDOT INSTANCE -- see
-        AjaxModuleConnectorClient.upload_file's docstring for what is and
-        isn't confirmed. Does not go through site.amc_request(): this
-        endpoint returns an HTML fragment rather than the AMC JSON
-        envelope, so it uses a dedicated client method instead.
+        Verified against live Wikidot (sandbox-for-codex.wikidot.com) on
+        2026-12-22. Does not go through site.amc_request(): this endpoint
+        returns an HTML page rather than the AMC JSON envelope, so it uses
+        a dedicated client method (AjaxModuleConnectorClient.upload_file),
+        which sends the session's wikidot_token7 cookie value and lets httpx
+        generate the multipart Content-Type boundary.
 
         Parameters
         ----------
@@ -510,10 +511,26 @@ class PageFileCollection(list["PageFile"]):
         Returns
         -------
         dict[str, str]
-            Parsed response fields among "status" / "message" / "filename"
+            Parsed response fields among "status" / "message" / "filename";
+            status is always "ok"
+
+        Raises
+        ------
+        ResponseDataException
+            If the upload response has no non-empty status field
+        ForbiddenException
+            If Wikidot returns status "no_permission"
+        WikidotStatusCodeException
+            If Wikidot returns any other non-ok status (for example
+            "size_error" or "zero_size"); `status_code` holds the server
+            status and `response` holds the parsed fields including
+            `message`
+        WikidotTransportSecurityException
+            If a session cookie would be sent over HTTP without the
+            exact-site `allow_insecure_session_transport_for` opt-in
         """
         page.site.client.login_check()
-        return page.site.client.amc_client.upload_file(
+        result = page.site.client.amc_client.upload_file(
             page_id=page.id,
             filename=filename,
             content=content,
@@ -521,6 +538,10 @@ class PageFileCollection(list["PageFile"]):
             site_ssl_supported=page.site.ssl_supported,
             multikey=multikey,
         )
+        # A successful upload can add a new attachment; invalidate the
+        # cached collection so the next page.files read refetches it.
+        page._files = None
+        return result
 
     @staticmethod
     def multi_upload_complete(page: "Page", multikey: str, filenames: list[str]) -> None:

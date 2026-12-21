@@ -1721,15 +1721,80 @@ class TestAjaxModuleConnectorClientFormErrors:
 class TestAjaxModuleConnectorClientUploadFile:
     """AjaxModuleConnectorClient.upload_file のテスト
 
-    Task 3-5b: /default--flow/files__UploadTarget は実機未検証（wire形式は
-    Wikidotのクライアント側JSの読解による）。ここではモックしたHTTPレスポンス
-    に対してリクエスト構築とレスポンスパースが正しく行われることのみ検証する。
+    /default--flow/files__UploadTarget は 2026-12-22 にライブの
+    sandbox-for-codex.wikidot.com で実測した。成功時は status=ok で
+    message/filename が空、失敗時は no_permission / size_error /
+    zero_size / error などの status と message が返る。
     """
+
+    SUCCESS_HTML = """<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">
+<html xmlns="http://www.w3.org/1999/xhtml" xml:lang="en" lang="en">
+<head>
+    <title></title>
+</head>
+<body>
+<div id="status">ok</div>
+<div id="message"></div>
+<div id="filename"></div>
+<script type="text/javascript">
+window.parent.WIKIDOT.modules.PageUploadModule.listeners.fileUploaded("ok", "");
+</script>
+</body>
+</html>
+"""
+
+    SIZE_ERROR_HTML = """<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">
+<html xmlns="http://www.w3.org/1999/xhtml" xml:lang="en" lang="en">
+<head>
+    <title></title>
+</head>
+<body>
+<div id="status">size_error</div>
+<div id="message">Could not upload the file: it is larger than the maximum allowed</div>
+<div id="filename"></div>
+<script type="text/javascript">
+window.parent.WIKIDOT.modules.PageUploadModule.listeners.fileUploaded("size_error", "Could not upload the file: it is larger than the maximum allowed");
+</script>
+</body>
+</html>
+"""
+
+    NO_PERMISSION_HTML = """<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">
+<html xmlns="http://www.w3.org/1999/xhtml" xml:lang="en" lang="en">
+<head>
+    <title></title>
+</head>
+<body>
+<div id="status">no_permission</div>
+<div id="message">User not allowed to access site</div>
+<div id="filename"></div>
+<script type="text/javascript">
+window.parent.WIKIDOT.modules.PageUploadModule.listeners.fileUploaded("no_permission", "User not allowed to access site");
+</script>
+</body>
+</html>
+"""
+
+    EMPTY_STATUS_HTML = """<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">
+<html xmlns="http://www.w3.org/1999/xhtml" xml:lang="en" lang="en">
+<head>
+    <title></title>
+</head>
+<body>
+<div id="status"></div>
+<div id="message"></div>
+<div id="filename"></div>
+<script type="text/javascript">
+window.parent.WIKIDOT.modules.PageUploadModule.listeners.fileUploaded("", "");
+</script>
+</body>
+</html>
+"""
 
     def test_upload_file_success(self, httpx_mock: HTTPXMock) -> None:
         httpx_mock.add_response(
             url="https://test-site.wikidot.com/default--flow/files__UploadTarget",
-            text='<div id="status">ok</div><div id="message">File uploaded.</div><div id="filename">a.txt</div>',
+            text=self.SUCCESS_HTML,
         )
 
         client = AjaxModuleConnectorClient(site_name="www")
@@ -1741,15 +1806,16 @@ class TestAjaxModuleConnectorClientUploadFile:
             site_ssl_supported=True,
         )
 
-        assert result == {"status": "ok", "message": "File uploaded.", "filename": "a.txt"}
+        assert result == {"status": "ok", "message": "", "filename": ""}
 
     def test_upload_file_sends_multipart_fields(self, httpx_mock: HTTPXMock) -> None:
         httpx_mock.add_response(
             url="https://test-site.wikidot.com/default--flow/files__UploadTarget",
-            text='<div id="status">ok</div>',
+            text=self.SUCCESS_HTML,
         )
 
         client = AjaxModuleConnectorClient(site_name="www")
+        client.header.set_cookie("wikidot_token7", "session-token-1")
         client.upload_file(
             page_id=42,
             filename="a.txt",
@@ -1760,6 +1826,9 @@ class TestAjaxModuleConnectorClientUploadFile:
         )
 
         request = httpx_mock.get_requests()[0]
+        content_type = request.headers["content-type"]
+        assert content_type.startswith("multipart/form-data; boundary=")
+        assert "application/x-www-form-urlencoded" not in content_type
         body_text = request.content.decode()
         assert 'name="action"' in body_text
         assert "FileAction" in body_text
@@ -1771,24 +1840,180 @@ class TestAjaxModuleConnectorClientUploadFile:
         assert "multiflash" in body_text
         assert 'name="multikey"' in body_text
         assert "mk-1" in body_text
+        assert 'name="wikidot_token7"' in body_text
+        assert "session-token-1" in body_text
+        assert "wikidot_token7=session-token-1;" in request.headers["cookie"]
         assert 'name="userfile"; filename="a.txt"' in body_text
 
-    def test_upload_file_missing_optional_fields(self, httpx_mock: HTTPXMock) -> None:
-        """statusのみのレスポンスでもエラーにならない"""
+    def test_upload_file_size_error_raises(self, httpx_mock: HTTPXMock) -> None:
         httpx_mock.add_response(
             url="https://test-site.wikidot.com/default--flow/files__UploadTarget",
-            text='<div id="status">fail</div>',
+            text=self.SIZE_ERROR_HTML,
         )
 
         client = AjaxModuleConnectorClient(site_name="www")
-        result = client.upload_file(
-            page_id=1,
-            filename="a.txt",
-            content=b"hello",
-            site_name="test-site",
-            site_ssl_supported=True,
+        with pytest.raises(WikidotStatusCodeException) as exc_info:
+            client.upload_file(
+                page_id=1,
+                filename="big.bin",
+                content=b"hello",
+                site_name="test-site",
+                site_ssl_supported=True,
+            )
+
+        assert exc_info.value.status_code == "size_error"
+        assert exc_info.value.response == {
+            "status": "size_error",
+            "message": "Could not upload the file: it is larger than the maximum allowed",
+            "filename": "",
+        }
+        assert "larger than the maximum allowed" in str(exc_info.value)
+
+    def test_upload_file_no_permission_raises(self, httpx_mock: HTTPXMock) -> None:
+        httpx_mock.add_response(
+            url="https://test-site.wikidot.com/default--flow/files__UploadTarget",
+            text=self.NO_PERMISSION_HTML,
         )
 
-        assert result == {"status": "fail"}
-        assert "message" not in result
-        assert "filename" not in result
+        client = AjaxModuleConnectorClient(site_name="www")
+        with pytest.raises(ForbiddenException) as exc_info:
+            client.upload_file(
+                page_id=1,
+                filename="a.txt",
+                content=b"hello",
+                site_name="test-site",
+                site_ssl_supported=True,
+            )
+
+        assert "User not allowed to access site" in str(exc_info.value)
+
+    def test_upload_file_empty_status_raises(self, httpx_mock: HTTPXMock) -> None:
+        """マルチパート形式が壊れた実測レスポンスは空フィールドではなく例外にする"""
+        httpx_mock.add_response(
+            url="https://test-site.wikidot.com/default--flow/files__UploadTarget",
+            text=self.EMPTY_STATUS_HTML,
+        )
+
+        client = AjaxModuleConnectorClient(site_name="www")
+        with pytest.raises(ResponseDataException, match="status"):
+            client.upload_file(
+                page_id=1,
+                filename="a.txt",
+                content=b"hello",
+                site_name="test-site",
+                site_ssl_supported=True,
+            )
+
+    def test_upload_file_missing_status_element_raises(self, httpx_mock: HTTPXMock) -> None:
+        httpx_mock.add_response(
+            url="https://test-site.wikidot.com/default--flow/files__UploadTarget",
+            text="<html><body><div>not an upload response</div></body></html>",
+        )
+
+        client = AjaxModuleConnectorClient(site_name="www")
+        with pytest.raises(ResponseDataException, match="status"):
+            client.upload_file(
+                page_id=1,
+                filename="a.txt",
+                content=b"hello",
+                site_name="test-site",
+                site_ssl_supported=True,
+            )
+
+    def test_upload_file_rejects_http_without_explicit_opt_in(self, httpx_mock: HTTPXMock) -> None:
+        """セッションCookieを平文送信するアップロードは通信前に拒否する"""
+        client = AjaxModuleConnectorClient(site_name="www")
+        client.header.set_cookie("WIKIDOT_SESSION_ID", "secret-session")
+
+        with pytest.raises(WikidotTransportSecurityException, match="allow_insecure_session_transport_for"):
+            client.upload_file(
+                page_id=1,
+                filename="a.txt",
+                content=b"hello",
+                site_name="test-site",
+                site_ssl_supported=False,
+            )
+
+        assert httpx_mock.get_requests() == []
+
+    def test_upload_file_allows_http_with_explicit_opt_in(self, httpx_mock: HTTPXMock) -> None:
+        """明示的に許可した場合だけHTTP-only Wikidotへアップロードできる"""
+        request_url = "http://test-site.wikidot.com/default--flow/files__UploadTarget"
+        httpx_mock.add_response(url=request_url, text=self.SUCCESS_HTML)
+        config = AjaxModuleConnectorConfig(allow_insecure_session_transport_for="test-site")
+        client = AjaxModuleConnectorClient(site_name="www", config=config)
+        client.header.set_cookie("WIKIDOT_SESSION_ID", "secret-session")
+
+        real_async_client = httpx.AsyncClient
+        with patch("wikidot.connector.ajax.httpx.AsyncClient", side_effect=real_async_client) as async_client:
+            result = client.upload_file(
+                page_id=1,
+                filename="a.txt",
+                content=b"hello",
+                site_name="test-site",
+                site_ssl_supported=False,
+            )
+
+        assert result == {"status": "ok", "message": "", "filename": ""}
+        request = httpx_mock.get_requests()[0]
+        assert str(request.url) == request_url
+        assert "WIKIDOT_SESSION_ID=secret-session" in request.headers["Cookie"]
+        assert async_client.call_args.kwargs == {"follow_redirects": False, "trust_env": False}
+
+    def test_upload_file_http_authorization_is_exact_site_match(self, httpx_mock: HTTPXMock) -> None:
+        """サイトAへの平文許可はサイトBへのアップロードを許可しない"""
+        config = AjaxModuleConnectorConfig(allow_insecure_session_transport_for="allowed-site")
+        client = AjaxModuleConnectorClient(site_name="www", config=config)
+        client.header.set_cookie("WIKIDOT_SESSION_ID", "secret-session")
+
+        with pytest.raises(WikidotTransportSecurityException, match="Refusing to send"):
+            client.upload_file(
+                page_id=1,
+                filename="a.txt",
+                content=b"hello",
+                site_name="other-site",
+                site_ssl_supported=False,
+            )
+
+        assert httpx_mock.get_requests() == []
+
+    def test_upload_file_uses_explicit_local_base_url(self, httpx_mock: HTTPXMock) -> None:
+        """loopback overrideは外部HTTP許可とは独立して既存挙動を保つ"""
+        request_url = "http://127.0.0.1:4173/default--flow/files__UploadTarget"
+        httpx_mock.add_response(url=request_url, text=self.SUCCESS_HTML)
+        config = AjaxModuleConnectorConfig(local_base_url="http://127.0.0.1:4173")
+        client = AjaxModuleConnectorClient(site_name="www", config=config)
+        client.header.set_cookie("WIKIDOT_SESSION_ID", "secret-session")
+
+        real_async_client = httpx.AsyncClient
+        with patch("wikidot.connector.ajax.httpx.AsyncClient", side_effect=real_async_client) as async_client:
+            result = client.upload_file(
+                page_id=1,
+                filename="a.txt",
+                content=b"hello",
+                site_name="test-site",
+                site_ssl_supported=True,
+            )
+
+        assert result == {"status": "ok", "message": "", "filename": ""}
+        assert str(httpx_mock.get_requests()[0].url) == request_url
+        assert async_client.call_args.kwargs == {"follow_redirects": False, "trust_env": False}
+
+    def test_upload_file_refuses_redirect(self, httpx_mock: HTTPXMock) -> None:
+        """アップロード先のリダイレクトは認証情報を追従せず拒否する"""
+        httpx_mock.add_response(
+            url="https://test-site.wikidot.com/default--flow/files__UploadTarget",
+            status_code=302,
+            headers={"Location": "http://other.invalid/"},
+        )
+        client = AjaxModuleConnectorClient(site_name="www")
+        client.header.set_cookie("WIKIDOT_SESSION_ID", "secret-session")
+
+        with pytest.raises(WikidotTransportSecurityException, match="Upload redirect refused"):
+            client.upload_file(
+                page_id=1,
+                filename="a.txt",
+                content=b"hello",
+                site_name="test-site",
+                site_ssl_supported=True,
+            )

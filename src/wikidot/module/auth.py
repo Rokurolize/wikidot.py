@@ -14,6 +14,19 @@ if TYPE_CHECKING:
 LOGIN_RETRY_LIMIT = 3
 
 
+def _login_request_headers(header: AjaxRequestHeader) -> dict[str, str]:
+    request_headers = header.get_header()
+    cookie = header.cookie
+    if not isinstance(cookie, dict):
+        raise ValueError("cookie must be a dictionary")
+    login_cookie = {name: value for name, value in cookie.items() if name.lower() != "wikidot_token7"}
+    if login_cookie:
+        request_headers["Cookie"] = "".join(f"{name}={value};" for name, value in login_cookie.items())
+    else:
+        request_headers.pop("Cookie", None)
+    return request_headers
+
+
 def _validate_login_text(field: str, value: object) -> str:
     if not isinstance(value, str):
         raise ValueError(f"{field} must be a string")
@@ -90,7 +103,7 @@ class HTTPAuthentication:
                 "action": "Login2Action",
                 "event": "login",
             },
-            headers=header.get_header(),
+            headers=_login_request_headers(header),
             timeout=config.request_timeout,
             attempt_limit=LOGIN_RETRY_LIMIT,
             retry_interval=config.retry_interval,
@@ -117,8 +130,15 @@ class HTTPAuthentication:
         if not session_cookie.strip():
             raise SessionCreateException("Login attempt is failed because WIKIDOT_SESSION_ID cookie is empty")
 
-        # Set cookies
+        # Set cookies. The login response issues the session's real
+        # wikidot_token7 cookie; keep it so later requests (including file
+        # uploads) send the session token instead of the placeholder.
         header.set_cookie("WIKIDOT_SESSION_ID", session_cookie)
+        token_cookie = response.cookies.get("wikidot_token7")
+        if token_cookie is not None:
+            token_value = str(token_cookie).strip()
+            if token_value:
+                header.set_cookie("wikidot_token7", token_value)
 
     @staticmethod
     def logout(client: "Client") -> None:

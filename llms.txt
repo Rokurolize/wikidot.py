@@ -732,7 +732,7 @@ Attached file information.
 | `PageFileCollection.check_exists(page, filename)` | `bool` | Check whether a file with that name exists on the page |
 | `PageFileCollection.get_upload_form(page)` | `str` | Rendered file upload form (raw HTML; the actual upload is a separate multipart endpoint) |
 | `PageFileCollection.get_manager(page)` | `str` | Rendered site-wide file manager view scoped to a page (raw HTML) |
-| `PageFileCollection.upload(page, filename, content, *, multikey=None)` | `dict[str, str]` | Upload a file (multipart). **Unverified against a live Wikidot instance.** `multikey` groups multiple uploads for `multi_upload_complete()` |
+| `PageFileCollection.upload(page, filename, content, *, multikey=None)` | `dict[str, str]` | Upload a file (multipart, verified live). Returns parsed `status`/`message`/`filename` on success; raises `ForbiddenException` / `WikidotStatusCodeException` / `ResponseDataException` on server or malformed-response failures. `multikey` groups multiple uploads for `multi_upload_complete()` |
 | `PageFileCollection.multi_upload_complete(page, multikey, filenames)` | `None` | Notify Wikidot that a batch of multipart uploads has finished (login required) |
 
 ### Usage
