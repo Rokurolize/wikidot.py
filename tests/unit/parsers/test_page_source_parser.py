@@ -1,5 +1,7 @@
 """page_sourceパーサーのユニットテスト"""
 
+import pytest
+
 from wikidot.util.parser.page_source import page_source_parse
 
 
@@ -45,3 +47,17 @@ class TestPageSourceParse:
     def test_returns_none_without_source_element(self) -> None:
         """div.page-sourceが無ければNone"""
         assert page_source_parse("<div>no source</div>") is None
+
+    def test_placeholder_skips_private_use_chars_already_in_body(self) -> None:
+        """本文に含まれる私用領域文字はプレースホルダーに使わない"""
+        body = '<div class="page-source">\ue000&nbsp;x</div>'
+
+        assert page_source_parse(body) == "\ue000 x"
+
+    def test_raises_when_every_private_use_char_is_used(self) -> None:
+        """私用領域文字がすべて本文に含まれる場合は明示的に失敗する"""
+        all_private_use = "".join(chr(code) for code in range(0xE000, 0xF900))
+        body = f'<div class="page-source">{all_private_use}</div>'
+
+        with pytest.raises(ValueError, match="No unused private-use character available"):
+            page_source_parse(body)

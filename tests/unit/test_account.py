@@ -8,7 +8,7 @@ from unittest.mock import MagicMock, create_autospec
 
 import pytest
 
-from wikidot.common.exceptions import LoginRequiredException
+from wikidot.common.exceptions import LoginRequiredException, UnexpectedException
 from wikidot.module.account import (
     AccountProfile,
     AccountRecentActivity,
@@ -160,6 +160,92 @@ class TestAccountSettings:
         body = _last_body(mock_client)
         assert body["moduleName"] == "dashboard/settings/DSMessagesModule"
         assert html == "<div>settings</div>"
+
+    def test_start_email_change(self, mock_client):
+        settings = AccountSettings(mock_client)
+        settings.start_email_change("new@example.com")
+
+        body = _last_body(mock_client)
+        assert body["event"] == "changeEmail1"
+        assert body["email"] == "new@example.com"
+
+    def test_confirm_email_change(self, mock_client):
+        settings = AccountSettings(mock_client)
+        settings.confirm_email_change("123456")
+
+        body = _last_body(mock_client)
+        assert body["event"] == "changeEmail2"
+        assert body["evercode"] == "123456"
+
+    def test_set_language(self, mock_client):
+        settings = AccountSettings(mock_client)
+        settings.set_language("ja")
+
+        body = _last_body(mock_client)
+        assert body["event"] == "saveLanguage"
+        assert body["language"] == "ja"
+
+    def test_set_receive_newsletter_true_sends_yes(self, mock_client):
+        settings = AccountSettings(mock_client)
+        settings.set_receive_newsletter(True)
+
+        body = _last_body(mock_client)
+        assert body["event"] == "saveReceiveNewsletter"
+        assert body["receive"] == "yes"
+
+    def test_set_receive_newsletter_false_omits_key(self, mock_client):
+        settings = AccountSettings(mock_client)
+        settings.set_receive_newsletter(False)
+
+        body = _last_body(mock_client)
+        assert body["event"] == "saveReceiveNewsletter"
+        assert "receive" not in body
+
+    def test_connect_facebook_returns_account(self, mock_client):
+        mock_response = MagicMock()
+        mock_response.json.return_value = {"fbaccount": {"id": "fbid", "name": "FB User"}}
+        mock_client.amc_client.request.return_value = [mock_response]
+
+        settings = AccountSettings(mock_client)
+        result = settings.connect_facebook({"id": "fbid", "name": "FB User"})
+
+        body = _last_body(mock_client)
+        assert body["event"] == "connectWithFacebook"
+        assert body["fbUser"] == {"id": "fbid", "name": "FB User"}
+        assert result == {"id": "fbid", "name": "FB User"}
+
+    def test_disconnect_facebook(self, mock_client):
+        settings = AccountSettings(mock_client)
+        settings.disconnect_facebook()
+
+        body = _last_body(mock_client)
+        assert body["event"] == "disconnectWithFacebook"
+
+    @pytest.mark.parametrize(
+        ("method_name", "module_name"),
+        [
+            ("get_account_html", "dashboard/settings/DSAccountModule"),
+            ("get_about_html", "dashboard/settings/DSAboutModule"),
+            ("get_forum_signature_html", "dashboard/settings/DSForumSignatureModule"),
+            ("get_toolbars_html", "dashboard/settings/DSToolbarsModule"),
+            ("get_newsletter_html", "dashboard/settings/DSNewsletterModule"),
+            ("get_invitations_html", "dashboard/settings/DSInvitationsModule"),
+            ("get_facebook_html", "dashboard/settings/DSFacebookModule"),
+            ("get_visibility_html", "dashboard/settings/DSVisibilityModule"),
+            ("get_api_html", "dashboard/settings/DSApiModule"),
+        ],
+    )
+    def test_dashboard_tab_html_getters(self, mock_client, method_name: str, module_name: str):
+        mock_response = MagicMock()
+        mock_response.json.return_value = {"body": f"<div>{module_name}</div>"}
+        mock_client.amc_client.request.return_value = [mock_response]
+
+        settings = AccountSettings(mock_client)
+        html = getattr(settings, method_name)()
+
+        body = _last_body(mock_client)
+        assert body["moduleName"] == module_name
+        assert html == f"<div>{module_name}</div>"
 
 
 class TestAccountProfile:
@@ -422,6 +508,41 @@ class TestAccountRecentActivity:
 
         assert len(posts) == 3
         assert mock_client.amc_client.request.call_count == 3
+
+    def test_get_changes_missing_hidden_user_id_raises(self, mock_client):
+        mock_client.amc_client.request.side_effect = _mock_responses({"body": "<div>no hidden field</div>"})
+
+        recent = AccountRecentActivity(mock_client)
+        with pytest.raises(UnexpectedException, match="Cannot find #changes-user-id"):
+            recent.get_changes()
+
+    def test_get_changes_non_numeric_hidden_user_id_raises(self, mock_client):
+        mock_client.amc_client.request.side_effect = _mock_responses(
+            {"body": '<input type="hidden" id="changes-user-id" value="abc">'}
+        )
+
+        recent = AccountRecentActivity(mock_client)
+        with pytest.raises(UnexpectedException, match="#changes-user-id in userinfo/UserChangesModule is not numeric"):
+            recent.get_changes()
+
+    def test_get_posts_user_id_is_cached(self, mock_client):
+        """2回目以降の呼び出しでは#recent-posts-user-idを再取得しない"""
+        mock_client.amc_client.request.side_effect = _mock_responses(
+            {"body": '<input type="hidden" id="recent-posts-user-id" value="42">'},
+            {"body": USER_RECENT_POSTS_LIST_BODY},
+            {"body": USER_RECENT_POSTS_LIST_BODY},
+        )
+
+        recent = AccountRecentActivity(mock_client)
+        recent.get_posts()
+        recent.get_posts()
+
+        shell_calls = [
+            call
+            for call in mock_client.amc_client.request.call_args_list
+            if call[0][0][0]["moduleName"] == "userinfo/UserRecentPostsModule"
+        ]
+        assert len(shell_calls) == 1
 
 
 class TestClientAccountAccessor:

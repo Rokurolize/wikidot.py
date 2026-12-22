@@ -15,9 +15,9 @@ from urllib.parse import urlsplit
 
 from bs4 import BeautifulSoup, ResultSet, Tag
 
-if sys.version_info >= (3, 11):
+if sys.version_info >= (3, 11):  # pragma: no cover - Python >=3.11 compatibility branch
     from typing import Self
-else:
+else:  # pragma: no cover - Python <3.11 compatibility branch
     from typing_extensions import Self
 
 from ..common import exceptions

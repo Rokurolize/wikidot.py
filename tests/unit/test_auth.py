@@ -80,6 +80,59 @@ class TestHTTPAuthentication:
         assert header.cookie["WIKIDOT_SESSION_ID"] == "test-session-id"
         assert header.cookie["wikidot_token7"] == "real-session-token"
 
+    def test_login_rejects_non_dict_cookie_before_request(self):
+        """非dict Cookie状態のヘッダはログイン送信前に拒否する"""
+        mock_client = self._mock_client()
+        header = mock_client.amc_client.header
+        bad_cookie: Any = None
+        header.cookie = bad_cookie
+
+        with (
+            patch("wikidot.module.auth.sync_post_with_retry") as mock_post,
+            pytest.raises(ValueError, match="cookie must be a dictionary"),
+        ):
+            HTTPAuthentication.login(mock_client, "test-user", "test-password")
+
+        mock_post.assert_not_called()
+
+    def test_login_sends_non_token_cookies_in_login_header(self):
+        """ログインPOSTにはtoken以外の既存Cookieだけを送る"""
+        mock_client = self._mock_client()
+        header = AjaxRequestHeader()
+        header.set_cookie("WIKIDOT_SESSION_ID", "existing-session")
+        mock_client.amc_client.header = header
+
+        mock_response = MagicMock()
+        mock_response.status_code = httpx.codes.OK
+        mock_response.text = "Login successful"
+        mock_response.cookies = {"WIKIDOT_SESSION_ID": "new-session"}
+
+        with patch("wikidot.module.auth.sync_post_with_retry", return_value=mock_response) as mock_post:
+            HTTPAuthentication.login(mock_client, "test-user", "test-password")
+
+        headers = mock_post.call_args.kwargs["headers"]
+        assert headers["Cookie"] == "WIKIDOT_SESSION_ID=existing-session;"
+
+    def test_login_ignores_blank_token7_cookie(self):
+        """空のwikidot_token7応答Cookieでは既存tokenを上書きしない"""
+        mock_client = self._mock_client()
+        header = AjaxRequestHeader()
+        mock_client.amc_client.header = header
+
+        mock_response = MagicMock()
+        mock_response.status_code = httpx.codes.OK
+        mock_response.text = "Login successful"
+        mock_response.cookies = {
+            "WIKIDOT_SESSION_ID": "test-session-id",
+            "wikidot_token7": "   ",
+        }
+
+        with patch("wikidot.module.auth.sync_post_with_retry", return_value=mock_response):
+            HTTPAuthentication.login(mock_client, "test-user", "test-password")
+
+        assert header.cookie["WIKIDOT_SESSION_ID"] == "test-session-id"
+        assert header.cookie["wikidot_token7"] == "123456"
+
     def test_login_uses_explicit_local_base_url(self):
         """明示されたローカルベースURLのログイン画面へ送信する"""
         mock_client = self._mock_client()

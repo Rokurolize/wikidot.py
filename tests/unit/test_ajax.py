@@ -245,6 +245,7 @@ class TestNormalizeLocalBaseUrl:
             "https://www.wikidot.com",
             "http://192.168.1.10:4173",
             "http://10.0.0.1:4173",
+            "http://:4173",
         ],
     )
     def test_rejects_non_loopback_hosts(self, value):

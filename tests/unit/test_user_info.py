@@ -129,6 +129,55 @@ class TestUserGetChanges:
 
         assert user.get_changes() == []
 
+    def test_user_change_str_representation(self, mock_client, user, load_json_fixture):
+        mock_client.amc_client.request.side_effect = _mock_responses(
+            load_json_fixture("user", "changes_list_last_of_two.json"),
+        )
+
+        change = user.get_changes()[0]
+
+        assert str(change) == (
+            f"UserChange(site_title={change.site_title}, page_fullname={change.page_fullname}, "
+            f"revision_no={change.revision_no}, changed_at={change.changed_at}, flags={change.flags})"
+        )
+
+    @staticmethod
+    def _change_row(*, title: str, odate: str, revision: str) -> str:
+        return (
+            '<div class="changes-list-item"><table><tbody><tr>'
+            '<td class="site"><a href="https://example.wikidot.com">Example</a></td>'
+            f"{title}{odate}{revision}"
+            "</tr></tbody></table></div>"
+        )
+
+    def test_missing_required_row_elements_raise(self, mock_client, user):
+        title = '<td class="title"><a href="https://example.wikidot.com/page">Page</a></td>'
+        odate = '<td class="mod-date"><span class="odate time_1700000000">14 Nov 2023</span></td>'
+        revision = '<td class="revision-no">3</td>'
+        cases = [
+            (
+                self._change_row(title='<td class="title">no link</td>', odate=odate, revision=revision),
+                "Title element is not found.",
+            ),
+            (
+                self._change_row(title=title, odate='<td class="mod-date"></td>', revision=revision),
+                "Odate element is not found.",
+            ),
+            (
+                self._change_row(title=title, odate=odate, revision=""),
+                "Revision number element is not found.",
+            ),
+            (
+                self._change_row(title=title, odate=odate, revision='<td class="revision-no">not a number</td>'),
+                "Revision number is not found.",
+            ),
+        ]
+
+        for html, message in cases:
+            mock_client.amc_client.request.side_effect = _mock_responses({"body": html})
+            with pytest.raises(NoElementException, match=message):
+                user.get_changes()
+
 
 class TestUserGetPosts:
     def test_parses_row_fields(self, mock_client, user, load_json_fixture):
@@ -210,6 +259,25 @@ class TestUserGetPosts:
 
         assert user.get_posts() == []
 
+    def test_recent_post_str_representation(self, mock_client, user, load_json_fixture):
+        mock_client.amc_client.request.side_effect = _mock_responses(
+            load_json_fixture("user", "posts_list_single.json"),
+        )
+
+        post = user.get_posts()[0]
+
+        assert str(post) == f"RecentPost(title={post.title}, created_at={post.created_at})"
+
+    def test_missing_post_title_raises(self, mock_client, user):
+        mock_client.amc_client.request.side_effect = _mock_responses(
+            {
+                "body": '<div class="post"><div class="long"><div class="head"><div class="title">no link</div></div></div></div>'
+            }
+        )
+
+        with pytest.raises(NoElementException, match="Title element is not found."):
+            user.get_posts()
+
 
 class TestUserGetProfile:
     def test_parses_profile_rows(self, mock_client, user, load_json_fixture):
@@ -260,6 +328,19 @@ class TestUserGetProfile:
 
         with pytest.raises(NoElementException):
             user.get_profile()
+
+    def test_profile_dt_without_dd_is_skipped(self, mock_client, user):
+        mock_client.amc_client.request.side_effect = _mock_responses(
+            {
+                "body": (
+                    '<div class="profile-box"><dl><dt>Account type:</dt><dd> pro </dd><dt>Orphan label:</dt></dl></div>'
+                )
+            }
+        )
+
+        profile = user.get_profile()
+
+        assert profile.fields == {"Account type": "pro"}
 
     def test_nonexistent_user_propagates_amc_error(self, mock_client):
         """存在しないuser_idではWikidotがHTTP 500を返し、AMCの例外がそのまま伝わる"""
@@ -318,3 +399,9 @@ class TestUserGetSiteEntries:
     def test_user_without_id_raises(self, mock_client):
         with pytest.raises(ValueError):
             User(client=mock_client).get_member_of()
+
+    def test_entry_without_link_raises(self, mock_client, user):
+        mock_client.amc_client.request.side_effect = _mock_responses({"body": "<dl><dt>No link</dt></dl>"})
+
+        with pytest.raises(NoElementException, match="Site link is not found."):
+            user.get_member_of()

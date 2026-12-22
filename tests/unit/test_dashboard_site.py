@@ -222,3 +222,84 @@ class TestDashboardSiteAcquireAll:
         body = _last_body(mock_client)
         assert body["event"] == "adminResign"
         assert body["site_id"] == 123456
+
+    def test_str_representation(self, mock_client):
+        site = DashboardSite(
+            client=mock_client,
+            site_id=123456,
+            title="Foo Site",
+            url="http://foo.wikidot.com",
+            unix_name="foo",
+            tagline="A test site",
+            activity="12",
+            role="admin",
+            deleted=False,
+        )
+
+        assert str(site) == "DashboardSite(site_id=123456, title=Foo Site, role=admin, deleted=False)"
+
+    def test_remaining_row_actions_delegate_to_dashboard_sites(self, mock_client):
+        site = DashboardSite(
+            client=mock_client,
+            site_id=123456,
+            title="Foo Site",
+            url="http://foo.wikidot.com",
+            unix_name="foo",
+            tagline="",
+            activity="0",
+            role="member",
+            deleted=True,
+        )
+
+        site.restore("foo")
+        body = _last_body(mock_client)
+        assert body["event"] == "restoreSite"
+        assert body["site_id"] == 123456
+        assert body["site_name"] == "foo"
+
+        site.resign_as_moderator()
+        body = _last_body(mock_client)
+        assert body["event"] == "moderatorResign"
+        assert body["site_id"] == 123456
+
+        site.sign_off_as_member()
+        body = _last_body(mock_client)
+        assert body["event"] == "memberSignOff"
+        assert body["site_id"] == 123456
+
+        site.set_storage_limit({"limit": "500"})
+        body = _last_body(mock_client)
+        assert body["event"] == "setStorageLimit"
+        assert body["site_id"] == 123456
+        assert body["limit"] == "500"
+
+    def test_skips_rows_with_missing_or_non_numeric_required_fields(self, mock_client):
+        body = """
+        <div class="site">
+          <div class="data">
+            <span class="site-id">1</span>
+            <span class="unix-name">missing-name</span>
+          </div>
+        </div>
+        <div class="site">
+          <div class="name"><a href="http://bad.wikidot.com">Bad Site</a></div>
+          <div class="data">
+            <span class="site-id">not-a-number</span>
+            <span class="unix-name">bad</span>
+          </div>
+        </div>
+        <div class="site">
+          <div class="name"><a href="http://ok.wikidot.com">OK Site</a></div>
+          <div class="data">
+            <span class="site-id">42</span>
+            <span class="unix-name">ok</span>
+          </div>
+        </div>
+        """
+        mock_response = MagicMock()
+        mock_response.json.return_value = {"body": body}
+        mock_client.amc_client.request.return_value = [mock_response]
+
+        result = DashboardSites.list_sites(mock_client)
+
+        assert [site.site_id for site in result] == [42]

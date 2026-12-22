@@ -9,11 +9,12 @@ from typing import Any, cast
 from unittest.mock import MagicMock
 
 import pytest
+from bs4 import BeautifulSoup
 
 from wikidot.common.exceptions import NoElementException, UnexpectedException
 from wikidot.module.client import Client
 from wikidot.module.page import Page
-from wikidot.module.page_revision import PageRevision, PageRevisionCollection
+from wikidot.module.page_revision import PageRevision, PageRevisionCollection, parse_revision_list_html
 from wikidot.module.page_source import PageSource
 from wikidot.module.user import User
 
@@ -1692,6 +1693,46 @@ class TestPageRevisionCollectionAcquire:
         assert result[0].id == 100
         assert result[0].rev_no == 3
         assert result[0].comment == "edit comment"
+
+
+class TestParseRevisionListHtml:
+    """parse_revision_list_html の必須要素欠損テスト"""
+
+    PRINTUSER_HTML = (
+        '<span class="printuser avatarhover">'
+        '<a href="http://www.wikidot.com/user:info/test-user" '
+        'onclick="WIKIDOT.page.listeners.userInfo(12345); return false;">test-user</a>'
+        "</span>"
+    )
+
+    def test_missing_created_by_raises(self, mock_page) -> None:
+        html = BeautifulSoup(
+            '<table class="page-history"><tr id="revision-row-100">'
+            "<td>3.</td><td></td><td></td><td></td><td></td>"
+            '<td><span class="odate time_1700000000">14 Nov 2023</span></td>'
+            "<td>comment</td></tr></table>",
+            "lxml",
+        )
+
+        with pytest.raises(
+            NoElementException,
+            match=f"Cannot find created by element for page: {mock_page.fullname}, revision: 100",
+        ):
+            parse_revision_list_html(mock_page, html)
+
+    def test_missing_created_at_raises(self, mock_page) -> None:
+        html = BeautifulSoup(
+            '<table class="page-history"><tr id="revision-row-100">'
+            f"<td>3.</td><td></td><td></td><td></td><td>{self.PRINTUSER_HTML}</td>"
+            "<td></td><td>comment</td></tr></table>",
+            "lxml",
+        )
+
+        with pytest.raises(
+            NoElementException,
+            match=f"Cannot find created at element for page: {mock_page.fullname}, revision: 100",
+        ):
+            parse_revision_list_html(mock_page, html)
 
 
 class TestPageRevisionRevert:

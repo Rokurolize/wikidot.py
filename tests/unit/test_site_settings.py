@@ -134,6 +134,18 @@ class TestLicense:
 
         assert site.amc_request.call_count == 2
 
+    def test_use_default_license(self, site_categories_single):
+        site = _make_site(site_categories_single)
+        SiteSettingsAccessor(site).use_default_license("_default")
+
+        fetch_body = site.amc_request.call_args_list[0][0][0]
+        assert fetch_body == [{"moduleName": "managesite/ManageSiteLicenseModule"}]
+        save_body = site.amc_request.call_args_list[1][0][0][0]
+        assert save_body["event"] == "saveLicense"
+        assert (
+            '"license_default": true' in save_body["categories"] or '"license_default":true' in save_body["categories"]
+        )
+
 
 class TestNavigationTemplatesPageRatePerPageDiscussionAppearance:
     def test_set_navigation_fetches_from_navigation_module(self, site_categories_single):
@@ -194,6 +206,27 @@ class TestNavigationTemplatesPageRatePerPageDiscussionAppearance:
         save_body = site.amc_request.call_args_list[1][0][0][0]
         assert '"theme_id": ""' in save_body["categories"] or '"theme_id":""' in save_body["categories"]
 
+    def test_use_default_navigation(self, site_categories_single):
+        site = _make_site(site_categories_single)
+        SiteSettingsAccessor(site).use_default_navigation("_default")
+
+        fetch_body = site.amc_request.call_args_list[0][0][0]
+        assert fetch_body == [{"moduleName": "managesite/ManageSiteNavigationModule"}]
+        save_body = site.amc_request.call_args_list[1][0][0][0]
+        assert save_body["event"] == "saveNavigation"
+        assert '"nav_default": true' in save_body["categories"] or '"nav_default":true' in save_body["categories"]
+
+    def test_use_default_appearance(self, site_categories_single):
+        site = _make_site(site_categories_single)
+        SiteSettingsAccessor(site).use_default_appearance("_default")
+
+        fetch_body = site.amc_request.call_args_list[0][0][0]
+        assert fetch_body == [{"moduleName": "managesite/themes/ManageSiteAppearanceModule"}]
+        save_body = site.amc_request.call_args_list[1][0][0][0]
+        assert save_body["action"] == "ManageSiteThemeAction"
+        assert save_body["event"] == "saveAppearance"
+        assert '"theme_default": true' in save_body["categories"] or '"theme_default":true' in save_body["categories"]
+
 
 class TestGetGeneral:
     def test_reads_all_fields(self, site_general_form):
@@ -220,6 +253,21 @@ class TestGetGeneral:
         settings = SiteSettingsAccessor(site).get_general()
 
         assert settings.name is None
+        assert settings.language is None
+
+    def test_select_without_selected_option_is_none(self):
+        site = MagicMock()
+        response = MagicMock()
+        response.json.return_value = {
+            "status": "ok",
+            "body": (
+                '<form id="sm-general-form"><select name="language"><option value="en">English</option></select></form>'
+            ),
+        }
+        site.amc_request.return_value = [response]
+
+        settings = SiteSettingsAccessor(site).get_general()
+
         assert settings.language is None
 
 
@@ -317,6 +365,18 @@ class TestGetDomain:
         assert settings.domain == "example.com"
         assert settings.domain_default is True
         assert settings.redirects == ["a.com", "b.com"]
+
+    def test_missing_elements_and_redirects_box_are_none(self):
+        site = MagicMock()
+        response = MagicMock()
+        response.json.return_value = {"status": "ok", "body": '<div id="sm-domain-form"></div>'}
+        site.amc_request.return_value = [response]
+
+        settings = SiteSettingsAccessor(site).get_domain()
+
+        assert settings.domain is None
+        assert settings.domain_default is None
+        assert settings.redirects is None
 
 
 class TestSaveDomainReadModifyWrite:
@@ -547,3 +607,89 @@ class TestSingleShotSettings:
         SiteSettingsAccessor(site).send_newsletter("T", "C")
         body = site.amc_request.call_args[0][0][0]
         assert body["others"] == []
+
+    def test_save_google_analytics(self):
+        site = MagicMock()
+        self._response(site)
+        SiteSettingsAccessor(site).save_google_analytics("UA-1", use=True)
+        body = site.amc_request.call_args[0][0][0]
+        assert body["action"] == "ManageSite3rdPartyAction"
+        assert body["event"] == "saveGoogleAnalytics"
+        assert body["key"] == "UA-1"
+        assert body["use"] == "on"
+
+    def test_remove_autonumeration(self):
+        site = MagicMock()
+        self._response(site)
+        SiteSettingsAccessor(site).remove_autonumeration("_default")
+        body = site.amc_request.call_args[0][0][0]
+        assert body["action"] == "ManageSiteAutonumerateAction"
+        assert body["event"] == "removeAutonumeration"
+        assert body["categoryName"] == "_default"
+
+    def test_set_autonumerate_title_format(self):
+        site = MagicMock()
+        self._response(site)
+        SiteSettingsAccessor(site).set_autonumerate_title_format("_default", "%s - Test")
+        body = site.amc_request.call_args[0][0][0]
+        assert body["event"] == "setTitleFormat"
+        assert body["categoryName"] == "_default"
+        assert body["titleFormat"] == "%s - Test"
+
+    def test_remove_pingbacks(self):
+        site = MagicMock()
+        self._response(site)
+        SiteSettingsAccessor(site).remove_pingbacks("_default")
+        body = site.amc_request.call_args[0][0][0]
+        assert body["action"] == "ManageSitePingbacksAction"
+        assert body["event"] == "removePingbacks"
+        assert body["categoryName"] == "_default"
+
+    def test_set_global_pingback(self):
+        site = MagicMock()
+        self._response(site)
+        SiteSettingsAccessor(site).set_global_pingback(True)
+        body = site.amc_request.call_args[0][0][0]
+        assert body["action"] == "ManageSitePingbacksAction"
+        assert body["event"] == "setGlobalPingback"
+        assert body["enabled"] == "true"
+
+    @pytest.mark.parametrize(
+        ("method_name", "args", "event", "field", "value"),
+        [
+            ("delete_favicon", (), "deleteFavicon", None, None),
+            (
+                "set_favicon_from_uri",
+                ("https://example.com/favicon.ico",),
+                "uploadFaviconUri",
+                "uri",
+                "https://example.com/favicon.ico",
+            ),
+            ("delete_ios_icon", (), "deleteIosIcon", None, None),
+            (
+                "set_ios_icon_from_uri",
+                ("https://example.com/ios.png",),
+                "uploadIosIconUri",
+                "uri",
+                "https://example.com/ios.png",
+            ),
+            ("delete_windows_icon", (), "deleteWindowsIcon", None, None),
+            (
+                "set_windows_icon_from_uri",
+                ("https://example.com/win.png",),
+                "uploadWindowsIconUri",
+                "uri",
+                "https://example.com/win.png",
+            ),
+        ],
+    )
+    def test_icon_methods(self, method_name, args, event, field, value):
+        site = MagicMock()
+        self._response(site)
+        getattr(SiteSettingsAccessor(site), method_name)(*args)
+        body = site.amc_request.call_args[0][0][0]
+        assert body["action"] == "ManageSiteIconsAction"
+        assert body["event"] == event
+        assert body["moduleName"] == "Empty"
+        if field is not None:
+            assert body[field] == value
