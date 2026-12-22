@@ -6,6 +6,9 @@ import json
 from typing import TYPE_CHECKING
 from unittest.mock import MagicMock
 
+import pytest
+
+from wikidot.common.exceptions import NoElementException
 from wikidot.module.site_tools import SiteToolsAccessor
 
 if TYPE_CHECKING:
@@ -151,3 +154,67 @@ class TestSiteToolsRecentChanges:
         assert changes[0].revision_no == 3
         assert changes[0].comment == "edit note"
         assert changes[0].flags == ["S"]
+
+    def test_empty_comment_normalizes_to_none(self, mock_site_no_http: Site) -> None:
+        printuser_html = (
+            '<span class="printuser avatarhover">'
+            '<a href="http://www.wikidot.com/user:info/test-user" '
+            'onclick="WIKIDOT.page.listeners.userInfo(12345); return false;">test-user</a>'
+            "</span>"
+        )
+        html = (
+            '<div class="changes-list-item">'
+            '<td class="title"><a href="/component:scp-173">SCP-173</a></td>'
+            '<td class="revision-no">3</td>'
+            f'<td class="mod-by">{printuser_html}</td>'
+            '<td class="mod-date"><span class="odate time_1700000000">14 Nov 2023</span></td>'
+            '<td class="comments">   </td>'
+            "</div>"
+        )
+        mock_site_no_http.amc_request = MagicMock(return_value=[_mock_response({"status": "ok", "body": html})])
+
+        changes = mock_site_no_http.tools.get_recent_changes()
+
+        assert changes[0].comment is None
+
+    @staticmethod
+    def _change_html(*, title: str, odate: str, revision: str, user: str, comment: str = "note") -> str:
+        return f'<div class="changes-list-item">{title}{revision}{user}{odate}<td class="comments">{comment}</td></div>'
+
+    def test_missing_required_elements_raise(self, mock_site_no_http: Site) -> None:
+        printuser_html = (
+            '<span class="printuser">'
+            '<a onclick="WIKIDOT.page.listeners.userInfo(12345); return false;">test-user</a>'
+            "</span>"
+        )
+        title = '<td class="title"><a href="/page">Page</a></td>'
+        odate = '<td class="mod-date"><span class="odate time_1700000000">14 Nov 2023</span></td>'
+        revision = '<td class="revision-no">3</td>'
+        user = f'<td class="mod-by">{printuser_html}</td>'
+        cases = [
+            (
+                self._change_html(title='<td class="title">no link</td>', odate=odate, revision=revision, user=user),
+                "Title element is not found.",
+            ),
+            (
+                self._change_html(title=title, odate='<td class="mod-date"></td>', revision=revision, user=user),
+                "Odate element is not found.",
+            ),
+            (
+                self._change_html(title=title, odate=odate, revision="", user=user),
+                "Revision number element is not found.",
+            ),
+            (
+                self._change_html(title=title, odate=odate, revision='<td class="revision-no">none</td>', user=user),
+                "Revision number is not found.",
+            ),
+            (
+                self._change_html(title=title, odate=odate, revision=revision, user='<td class="mod-by"></td>'),
+                "User element is not found.",
+            ),
+        ]
+
+        for html, message in cases:
+            mock_site_no_http.amc_request = MagicMock(return_value=[_mock_response({"status": "ok", "body": html})])
+            with pytest.raises(NoElementException, match=message):
+                mock_site_no_http.tools.get_recent_changes()

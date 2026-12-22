@@ -210,6 +210,42 @@ class TestSiteDataclass:
         get_from_id.assert_called_once_with(mock_site_no_http, 123)
         acquire.assert_called_once_with(mock_site_no_http, [123, 456])
 
+    def test_site_forum_activate_delegates(self, mock_site_no_http: Site) -> None:
+        with patch("wikidot.module.site.activate_forum") as activate_forum:
+            mock_site_no_http.forum.activate()
+
+        activate_forum.assert_called_once_with(mock_site_no_http)
+
+    def test_site_forum_set_default_nesting_delegates(self, mock_site_no_http: Site) -> None:
+        with patch("wikidot.module.site.set_forum_default_nesting") as set_nesting:
+            mock_site_no_http.forum.set_default_nesting(4)
+
+        set_nesting.assert_called_once_with(mock_site_no_http, 4)
+
+    def test_site_forum_get_layout_delegates(self, mock_site_no_http: Site) -> None:
+        layout = MagicMock()
+        with patch("wikidot.module.site.ForumLayout.fetch", return_value=layout) as fetch:
+            result = mock_site_no_http.forum.get_layout()
+
+        assert result is layout
+        fetch.assert_called_once_with(mock_site_no_http)
+
+    def test_site_forum_update_permissions_delegates(self, mock_site_no_http: Site) -> None:
+        mutator = MagicMock()
+        default_permissions = MagicMock()
+        with patch("wikidot.module.site.update_forum_permissions") as update:
+            mock_site_no_http.forum.update_permissions(mutator, default_permissions)
+
+        update.assert_called_once_with(mock_site_no_http, mutator, default_permissions)
+
+    def test_site_forum_create_page_discussion_thread_delegates(self, mock_site_no_http: Site) -> None:
+        thread = MagicMock()
+        with patch("wikidot.module.site.ForumThread.create_for_page", return_value=thread) as create:
+            result = mock_site_no_http.forum.create_page_discussion_thread(777)
+
+        assert result is thread
+        create.assert_called_once_with(mock_site_no_http, 777)
+
     @pytest.mark.parametrize(
         ("property_name", "group"),
         [

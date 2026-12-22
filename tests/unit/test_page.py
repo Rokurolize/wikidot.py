@@ -1831,6 +1831,44 @@ class TestPageCollectionAcquire:
 
         request.assert_called_once()
 
+    def test_acquire_page_ids_malformed_identity_assignment_raises(
+        self, monkeypatch: pytest.MonkeyPatch, mock_site_no_http: Site, mock_page_no_http: Page
+    ) -> None:
+        """pageUnixNameの代入が壊れている場合は文脈付きの構造エラーにする"""
+        collection = PageCollection(mock_site_no_http, [mock_page_no_http])
+        response = httpx.Response(
+            200,
+            text="WIKIREQUEST.info.pageId = 333;\nWIKIREQUEST.info.pageUnixName = unquoted;",
+        )
+        monkeypatch.setattr("wikidot.module.page.RequestUtil.request", MagicMock(return_value=[response]))
+
+        with pytest.raises(
+            exceptions.NoElementException,
+            match=r"Page identity is malformed for site: test-site, page: test-page \(field=pageUnixName\)",
+        ):
+            collection.get_page_ids()
+
+        assert mock_page_no_http._id is None
+
+    def test_acquire_page_ids_invalid_identity_json_raises(
+        self, monkeypatch: pytest.MonkeyPatch, mock_site_no_http: Site, mock_page_no_http: Page
+    ) -> None:
+        """pageUnixNameのJSON文字列が不正な場合は文脈付きの構造エラーにする"""
+        collection = PageCollection(mock_site_no_http, [mock_page_no_http])
+        response = httpx.Response(
+            200,
+            text='WIKIREQUEST.info.pageId = 333;\nWIKIREQUEST.info.pageUnixName = "\\q";',
+        )
+        monkeypatch.setattr("wikidot.module.page.RequestUtil.request", MagicMock(return_value=[response]))
+
+        with pytest.raises(
+            exceptions.NoElementException,
+            match=r"Page identity is malformed for site: test-site, page: test-page \(field=pageUnixName\)",
+        ):
+            collection.get_page_ids()
+
+        assert mock_page_no_http._id is None
+
     def test_acquire_sources_success(
         self, mock_site_no_http: Site, mock_page_with_id: Page, page_viewsource: dict[str, Any]
     ) -> None:
@@ -8056,6 +8094,30 @@ class TestPageMetaMethods:
         body = mock_page_with_id.site.amc_request.call_args[0][0][0]
         assert body["event"] == "deleteMetaTag"
         assert "allPages" not in body
+
+    def test_set_meta_updates_cached_metas(self, mock_page_with_id: Page) -> None:
+        mock_response = MagicMock()
+        mock_response.json.return_value = {"status": "ok"}
+        mock_page_with_id.site.amc_request = MagicMock(return_value=[mock_response])
+        mock_page_with_id.site.client.is_logged_in = True
+        mock_page_with_id.site.client.login_check = MagicMock()
+        mock_page_with_id._metas = {"og:title": "Old", "keep": "yes"}
+
+        mock_page_with_id.set_meta("og:title", "New")
+
+        assert mock_page_with_id._metas == {"og:title": "New", "keep": "yes"}
+
+    def test_delete_meta_removes_cached_meta(self, mock_page_with_id: Page) -> None:
+        mock_response = MagicMock()
+        mock_response.json.return_value = {"status": "ok"}
+        mock_page_with_id.site.amc_request = MagicMock(return_value=[mock_response])
+        mock_page_with_id.site.client.is_logged_in = True
+        mock_page_with_id.site.client.login_check = MagicMock()
+        mock_page_with_id._metas = {"og:title": "Old", "keep": "yes"}
+
+        mock_page_with_id.delete_meta("og:title")
+
+        assert mock_page_with_id._metas == {"keep": "yes"}
 
 
 class TestPageBlock:

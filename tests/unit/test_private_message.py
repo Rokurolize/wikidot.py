@@ -2128,6 +2128,54 @@ class TestInvitationsApplicationsContacts:
 
         assert result == []
 
+    def test_get_applications_skips_rows_with_non_numeric_item_id(self, mock_client):
+        mock_response = MagicMock()
+        mock_response.json.return_value = {
+            "body": (
+                '<table><tr class="message" data-href="#/applications/not-a-number">'
+                '<td><span class="from">Foo</span></td></tr></table>'
+            )
+        }
+        mock_client.amc_client.request.return_value = [mock_response]
+
+        result = get_applications(mock_client)
+
+        assert result == []
+
+    def test_get_applications_fetches_additional_pages(self, mock_client):
+        first_response = MagicMock()
+        first_response.json.return_value = {
+            "body": """
+            <div class="pager">
+                <span class="target">1</span><span class="target">2</span><span class="target">next</span>
+            </div>
+            <table>
+            <tr class="message" data-href="#/applications/1">
+                <td><span class="from">First Site</span><span class="subject">First</span></td>
+            </tr>
+            </table>
+            """
+        }
+        second_response = MagicMock()
+        second_response.json.return_value = {
+            "body": """
+            <table>
+            <tr class="message"><td>not an application row</td></tr>
+            <tr class="message" data-href="#/applications/2">
+                <td><span class="from">Second Site</span><span class="subject">Second</span></td>
+            </tr>
+            </table>
+            """
+        }
+        mock_client.amc_client.request.side_effect = [[first_response], [second_response]]
+
+        result = get_applications(mock_client)
+
+        assert [application.item_id for application in result] == [1, 2]
+        assert mock_client.amc_client.request.call_args_list[1][0][0] == [
+            {"page": 2, "moduleName": "dashboard/messages/DMApplicationsModule"}
+        ]
+
     def test_site_join_application_fetch_detail_html(self, mock_client):
         mock_response = MagicMock()
         mock_response.json.return_value = {"body": "<div>detail</div>"}
@@ -2147,6 +2195,20 @@ class TestInvitationsApplicationsContacts:
         assert call_args["moduleName"] == "dashboard/messages/DMViewApplicationModule"
         assert call_args["item"] == 463303
         assert result == "<div>detail</div>"
+
+    def test_site_join_application_str_representation(self, mock_client):
+        application = SiteJoinApplication(
+            client=mock_client,
+            item_id=463303,
+            from_site="Foo Site",
+            subject="Membership application",
+            preview="Please let me join!",
+            submitted_at=datetime.fromtimestamp(1700000000),
+        )
+
+        assert str(application) == (
+            "SiteJoinApplication(item_id=463303, from_site=Foo Site, subject=Membership application)"
+        )
 
     def test_get_application_detail_html(self, mock_client):
         mock_response = MagicMock()
@@ -2209,6 +2271,35 @@ class TestInvitationsApplicationsContacts:
         assert call_args["action"] == "ContactsAction"
         assert call_args["event"] == "removeContact"
         assert call_args["userId"] == 54321
+
+    def test_contact_str_representation(self, mock_client, mock_user):
+        contact = Contact(client=mock_client, user=mock_user)
+
+        assert str(contact) == f"Contact(user={mock_user})"
+
+    def test_get_contacts_skips_rows_without_printuser(self, mock_client):
+        mock_response = MagicMock()
+        mock_response.json.return_value = {
+            "body": """
+            <table>
+            <tr><th>Contacts</th></tr>
+            <tr>
+                <td>
+                    <span class="printuser avatarhover">
+                        <a href="http://www.wikidot.com/user:info/contact-user"
+                           onclick="WIKIDOT.page.listeners.userInfo(54321); return false;">contact-user</a>
+                    </span>
+                </td>
+            </tr>
+            </table>
+            """
+        }
+        mock_client.amc_client.request.return_value = [mock_response]
+
+        result = get_contacts(mock_client)
+
+        assert len(result) == 1
+        assert result[0].user.id == 54321
 
     def test_get_contacts_list_html(self, mock_client):
         mock_response = MagicMock()
@@ -2350,6 +2441,28 @@ class TestFromIdsPartialSuccess:
         mock_client.amc_client.request.return_value = [_ok_response(UNPARSEABLE_HTML)]
 
         with pytest.raises(NoElementException):
+            PrivateMessage.from_id(mock_client, 42)
+
+    def test_from_id_raises_not_found_when_no_failures_recorded(self, mock_client):
+        """failureが記録されていない空collectionはメッセージ不在として送出する"""
+        with (
+            patch.object(PrivateMessageCollection, "from_ids", return_value=PrivateMessageCollection([])),
+            pytest.raises(NoElementException, match="Message not found: 42"),
+        ):
+            PrivateMessage.from_id(mock_client, 42)
+
+    def test_from_id_raises_not_found_when_failure_is_for_another_message(self, mock_client):
+        """別メッセージのfailureしかない場合は対象メッセージの例外を漏らさない"""
+        from wikidot.module.private_message import PrivateMessageFetchFailure
+
+        inner = PrivateMessageCollection(
+            [],
+            failures=[PrivateMessageFetchFailure(id=99, error=ForbiddenException("other message"))],
+        )
+        with (
+            patch.object(PrivateMessageCollection, "from_ids", return_value=inner),
+            pytest.raises(NoElementException, match="Message not found: 42"),
+        ):
             PrivateMessage.from_id(mock_client, 42)
 
     def test_inbox_factory_propagates_failures(self, mock_client):

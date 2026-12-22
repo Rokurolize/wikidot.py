@@ -1,5 +1,7 @@
 """site_permissionsモジュールのユニットテスト"""
 
+from typing import Any
+
 import pytest
 
 from wikidot.module.site_permissions import (
@@ -76,6 +78,12 @@ class TestReplaceActors:
         updated = replace_actors(base, view=["member", "registered"])
         assert updated.view == frozenset({"member", "registered"})
 
+    def test_replace_rejects_unknown_field(self):
+        replace_any: Any = replace_actors
+
+        with pytest.raises(ValueError, match=r"Unknown PagePermissions field\(s\): \['bogus'\]"):
+            replace_any(PagePermissions(), bogus={"member"})
+
 
 class TestForumPermissions:
     RAW = "t:m;p:armo;e:m"
@@ -91,6 +99,11 @@ class TestForumPermissions:
         perms = ForumPermissions.decode(raw)
         assert perms._unknown == ("s:ar",)
         assert perms.encode() == raw
+
+    def test_decode_skips_empty_segments(self):
+        perms = ForumPermissions.decode("t:m;;p:armo;e:m;")
+        assert perms.encode() == "t:m;p:armo;e:m"
+        assert perms._unknown == ()
 
 
 class TestRatingSettings:

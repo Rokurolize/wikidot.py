@@ -226,6 +226,31 @@ class TestForumLayoutMutation:
         assert layout.categories[0] == []
         assert layout._deleted_category_ids == [7001]
 
+    def test_remove_category_rejects_category_not_in_group(self, layout_response: dict[str, Any]) -> None:
+        site = _make_site()
+        mock_response = MagicMock()
+        mock_response.json.return_value = layout_response
+        site.amc_request.return_value = [mock_response]
+        layout = ForumLayout.fetch(site)
+        foreign_category = ForumLayoutCategory(name="Foreign", description="")
+
+        with pytest.raises(ValueError, match="category does not belong to the given group"):
+            layout.remove_category(layout.groups[0], foreign_category, confirm=True)
+
+    def test_remove_category_without_id_does_not_record_deleted_id(self, layout_response: dict[str, Any]) -> None:
+        site = _make_site()
+        mock_response = MagicMock()
+        mock_response.json.return_value = layout_response
+        site.amc_request.return_value = [mock_response]
+        layout = ForumLayout.fetch(site)
+        group = layout.groups[0]
+        new_category = layout.add_category(group, "New Category")
+
+        layout.remove_category(group, new_category, confirm=True)
+
+        assert new_category not in layout.categories[0]
+        assert layout._deleted_category_ids == []
+
 
 class TestForumLayoutSave:
     def test_save_sends_all_four_fields_and_clears_deletion_lists(self, layout_response: dict[str, Any]) -> None:
@@ -339,6 +364,12 @@ class TestForumCategoryPermissionsCollectionFetch:
         )
         with pytest.raises(KeyError):
             collection[999999]
+
+    def test_iter(self) -> None:
+        category = ForumCategoryPermissions.from_dict(_raw_permissions_category())
+        collection = ForumCategoryPermissionsCollection(site=_make_site(), categories=[category])
+
+        assert list(collection) == [category]
 
 
 class TestForumCategoryPermissionsCollectionSave:

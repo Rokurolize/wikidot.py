@@ -70,6 +70,15 @@ class TestSiteCategoryRoundTrip:
         assert category.permissions is None
         assert category.to_dict()["permissions"] is None
 
+    def test_missing_rating_is_none(self, site_categories_single):
+        raw = dict(site_categories_single["categories"][0])
+        raw["rating"] = None
+
+        category = SiteCategory.from_dict(raw)
+
+        assert category.rating is None
+        assert category.to_dict() == raw
+
     def test_set_permissions_updates_single_field_and_clears_default(self, site_categories_single):
         raw = site_categories_single["categories"][0]
         category = SiteCategory.from_dict(raw)
@@ -105,6 +114,7 @@ class TestSiteCategoryCollection:
 
         assert len(collection) == 1
         assert collection.names() == ["_default"]
+        assert list(collection) == categories
 
     def test_fetch_parses_categories(self, site_categories_single):
         site = MagicMock()

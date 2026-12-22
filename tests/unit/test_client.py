@@ -709,3 +709,40 @@ class TestClientPrivateMessageAccessorExtensions:
                 result = client.private_message.get_contacts()
                 mock_get.assert_called_once_with(client)
                 assert result == mock_contacts
+
+    def test_get_invitation_detail_html(self):
+        with patch("wikidot.module.client.AjaxModuleConnectorClient"):
+            client = Client()
+            with patch("wikidot.module.client.pm.get_invitation_detail_html") as mock_get:
+                mock_get.return_value = "<div>invitation</div>"
+                result = client.private_message.get_invitation_detail_html(9)
+                mock_get.assert_called_once_with(client, 9)
+                assert result == "<div>invitation</div>"
+
+    def test_get_application_detail_html(self):
+        with patch("wikidot.module.client.AjaxModuleConnectorClient"):
+            client = Client()
+            with patch("wikidot.module.client.pm.get_application_detail_html") as mock_get:
+                mock_get.return_value = "<div>application</div>"
+                result = client.private_message.get_application_detail_html(7)
+                mock_get.assert_called_once_with(client, 7)
+                assert result == "<div>application</div>"
+
+    def test_get_contacts_list_html(self):
+        with patch("wikidot.module.client.AjaxModuleConnectorClient"):
+            client = Client()
+            with patch("wikidot.module.client.pm.get_contacts_list_html") as mock_get:
+                mock_get.return_value = "<div>contacts</div>"
+                result = client.private_message.get_contacts_list_html()
+                mock_get.assert_called_once_with(client)
+                assert result == "<div>contacts</div>"
+
+    def test_add_contact_via_profile(self):
+        with patch("wikidot.module.client.AjaxModuleConnectorClient"):
+            client = Client()
+            with patch("wikidot.module.client.pm.add_contact_via_profile") as mock_add:
+                mock_user = MagicMock()
+                mock_add.return_value = "<div>profile</div>"
+                result = client.private_message.add_contact_via_profile(mock_user)
+                mock_add.assert_called_once_with(client, mock_user)
+                assert result == "<div>profile</div>"

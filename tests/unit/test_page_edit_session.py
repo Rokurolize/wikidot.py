@@ -349,6 +349,26 @@ class TestPageEditSessionMisc:
         assert session.lock_id == "L3"
         assert session.lock_secret == "S3"
 
+    def test_force_lock_intercept_keeps_missing_lock_fields(self, mock_site_no_http: Site) -> None:
+        mock_site_no_http.client.is_logged_in = True
+        mock_site_no_http.client.login_check = MagicMock()
+        lock_response = _mock_response({"status": "ok", "lock_id": "L1", "lock_secret": "S1"})
+        missing_id = _mock_response({"lock_secret": "S3", "timeLeft": 850})
+        missing_secret = _mock_response({"lock_id": "L4", "timeLeft": 800})
+        mock_site_no_http.amc_request = MagicMock(side_effect=[[lock_response], [missing_id], [missing_secret]])
+
+        session = PageEditSession(site=mock_site_no_http, fullname="p").open()
+
+        session.force_lock_intercept()
+        assert session.lock_id == "L1"
+        assert session.lock_secret == "S3"
+        assert session.time_left == 850
+
+        session.force_lock_intercept()
+        assert session.lock_id == "L4"
+        assert session.lock_secret == "S3"
+        assert session.time_left == 800
+
     def test_recreate_expired_lock_updates_lock(self, mock_site_no_http: Site) -> None:
         mock_site_no_http.client.is_logged_in = True
         mock_site_no_http.client.login_check = MagicMock()
@@ -363,6 +383,20 @@ class TestPageEditSessionMisc:
 
         assert session.lock_id == "L4"
         assert session.lock_secret == "S4"
+
+    def test_recreate_expired_lock_keeps_lock_when_not_recreated(self, mock_site_no_http: Site) -> None:
+        mock_site_no_http.client.is_logged_in = True
+        mock_site_no_http.client.login_check = MagicMock()
+        lock_response = _mock_response({"status": "ok", "lock_id": "L1", "lock_secret": "S1"})
+        recreate_response = _mock_response({"status": "ok", "lockRecreated": False, "timeLeft": 700})
+        mock_site_no_http.amc_request = MagicMock(side_effect=[[lock_response], [recreate_response]])
+
+        session = PageEditSession(site=mock_site_no_http, fullname="p").open()
+        session.recreate_expired_lock()
+
+        assert session.lock_id == "L1"
+        assert session.lock_secret == "S1"
+        assert session.time_left == 700
 
     def test_preview_returns_body_and_title(self, mock_site_no_http: Site) -> None:
         mock_site_no_http.client.is_logged_in = True

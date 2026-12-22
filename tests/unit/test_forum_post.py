@@ -1538,6 +1538,27 @@ class TestForumPostCollectionAcquireAll:
 
         assert raised.value is permission_error
 
+    def test_acquire_all_in_threads_does_not_ignore_additional_page_permanent_errors(
+        self, mock_forum_thread_no_http: ForumThread, forum_posts_in_thread: dict[str, Any]
+    ) -> None:
+        """追加ページのno_thread以外の恒久エラーは同期失敗として呼出側へ返す"""
+        body_with_pager = (
+            forum_posts_in_thread["body"]
+            + '<div class="pager"><span class="target">1</span><span class="target">2</span></div>'
+        )
+        first_response = MagicMock()
+        first_response.json.return_value = {"status": "ok", "body": body_with_pager}
+        permission_error = exceptions.WikidotStatusCodeException("permission denied", "no_permission")
+        mock_forum_thread_no_http.site.amc_request = MagicMock()
+        mock_forum_thread_no_http.site.amc_request_with_retry = MagicMock(
+            side_effect=[(first_response,), (permission_error,)]
+        )
+
+        with pytest.raises(exceptions.WikidotStatusCodeException) as raised:
+            ForumPostCollection.acquire_all_in_thread(mock_forum_thread_no_http)
+
+        assert raised.value is permission_error
+
     def test_acquire_all_raises_when_paginated_retry_is_exhausted(
         self, mock_forum_thread_no_http: ForumThread, forum_posts_in_thread: dict[str, Any]
     ) -> None:

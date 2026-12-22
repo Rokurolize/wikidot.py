@@ -2,6 +2,8 @@
 
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from wikidot.module.site import Site
 from wikidot.module.site_block import IpBlock, UserBlock
 from wikidot.module.site_member_admin import MemberAccessor, UserSearchResult, _user_id
@@ -18,6 +20,13 @@ class TestUserId:
         user = MagicMock()
         user.id = 42
         assert _user_id(user) == 42
+
+    def test_user_without_id_raises(self):
+        user = MagicMock()
+        user.id = None
+
+        with pytest.raises(ValueError, match="User has no id"):
+            _user_id(user)
 
 
 class TestGetPaginated:
@@ -52,6 +61,31 @@ class TestGetPaginated:
         call_body = site.amc_request.call_args[0][0][0]
         assert call_body["moduleName"] == "managesite/members/ManageSiteMembersListModule"
         assert call_body["page"] == 1
+
+    def test_pager_with_only_one_page_returns_without_extra_request(self):
+        site = MagicMock(spec=Site)
+        site.client = MagicMock()
+        response = MagicMock()
+        response.json.return_value = {
+            "body": """
+                <table><tr><td><span class="printuser">
+                    <a onclick="WIKIDOT.page.listeners.userInfo(1)" href="#">User1</a>
+                </span></td></tr></table>
+                <div class="pager"><a href="#">1</a><a href="#">next</a></div>
+            """
+        }
+        site.amc_request.return_value = [response]
+
+        accessor = MemberAccessor(site)
+        with patch("wikidot.module.site_member.user_parser") as mock_user_parser:
+            mock_user = MagicMock(spec=User)
+            mock_user.client = site.client
+            mock_user.id = 1
+            mock_user_parser.return_value = mock_user
+            members = accessor.get_members()
+
+        assert len(members) == 1
+        assert site.amc_request.call_count == 1
 
     def test_pagination(self):
         site = MagicMock(spec=Site)
@@ -280,6 +314,62 @@ class TestBlocks:
         assert blocks[0].block_id == 999
         assert blocks[0].ip == "1.2.3.4"
         assert blocks[0].reason == "abuse"
+
+    def test_get_blocked_users_skips_rows_without_printuser(self):
+        site = MagicMock()
+        response = MagicMock()
+        response.json.return_value = {
+            "body": """
+                <table>
+                    <tr><th>User</th><th>Reason</th></tr>
+                    <tr>
+                        <td><span class="printuser">
+                            <a onclick="WIKIDOT.page.listeners.userInfo(1)" href="#">U1</a>
+                        </span></td>
+                        <td>spam</td>
+                    </tr>
+                </table>
+            """
+        }
+        site.amc_request.return_value = [response]
+
+        with patch("wikidot.module.site_block.user_parser") as mock_user_parser:
+            mock_user_parser.return_value = MagicMock()
+            blocks = MemberAccessor(site).get_blocked_users()
+
+        assert len(blocks) == 1
+        assert blocks[0].user is mock_user_parser.return_value
+
+    def test_get_blocked_ips_skips_rows_without_matching_link_or_cells(self):
+        site = MagicMock()
+        response = MagicMock()
+        response.json.return_value = {
+            "body": """
+                <table>
+                    <tr><td>header</td></tr>
+                    <tr>
+                        <td>bad</td>
+                        <td><a onclick="deleteBlock(event, notanumber)">unblock</a></td>
+                    </tr>
+                    <tr>
+                        <a onclick="deleteBlock(event, 7)">no cell row</a>
+                    </tr>
+                    <tr>
+                        <td>5.6.7.8</td>
+                        <td><a onclick="deleteBlock(event, 42)">unblock</a></td>
+                        <td>reason</td>
+                    </tr>
+                </table>
+            """
+        }
+        site.amc_request.return_value = [response]
+
+        blocks = MemberAccessor(site).get_blocked_ips()
+
+        assert len(blocks) == 1
+        assert blocks[0].block_id == 42
+        assert blocks[0].ip == "5.6.7.8"
+        assert blocks[0].reason == "reason"
 
     def test_block_user(self):
         site = MagicMock()

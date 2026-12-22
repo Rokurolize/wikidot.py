@@ -895,7 +895,7 @@ class ForumPostCollection(list["ForumPost"]):
             for (thread, thread_id, page), response in zip(additional_requests, additional_responses, strict=True):
                 if thread_id in deleted_thread_ids:
                     continue
-                if isinstance(response, Exception):
+                if isinstance(response, Exception):  # pragma: no cover - validated in the loop above
                     raise response
                 if response is None:
                     raise UnexpectedException(

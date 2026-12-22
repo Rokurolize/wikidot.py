@@ -1808,6 +1808,23 @@ window.parent.WIKIDOT.modules.PageUploadModule.listeners.fileUploaded("", "");
 
         assert result == {"status": "ok", "message": "", "filename": ""}
 
+    def test_upload_file_rejects_mutated_non_dict_cookie(self, httpx_mock: HTTPXMock) -> None:
+        """upload_fileは直接置換された非dict Cookie状態を送信前に拒否する"""
+        client = AjaxModuleConnectorClient(site_name="www")
+        bad_cookie: Any = None
+        client.header.cookie = bad_cookie
+
+        with pytest.raises(ValueError, match="cookie must be a dictionary"):
+            client.upload_file(
+                page_id=1,
+                filename="a.txt",
+                content=b"hello",
+                site_name="test-site",
+                site_ssl_supported=True,
+            )
+
+        assert httpx_mock.get_requests() == []
+
     def test_upload_file_sends_multipart_fields(self, httpx_mock: HTTPXMock) -> None:
         httpx_mock.add_response(
             url="https://test-site.wikidot.com/default--flow/files__UploadTarget",

@@ -12,7 +12,7 @@ import pytest
 from wikidot.common.exceptions import WikidotTransportSecurityException
 from wikidot.connector.ajax import AjaxModuleConnectorConfig, AjaxRequestHeader
 from wikidot.module.client import Client
-from wikidot.util.requestutil import RequestUtil
+from wikidot.util.requestutil import RequestUtil, _is_wikidot_url
 
 
 def _assert_response(result: httpx.Response | Exception) -> httpx.Response:
@@ -33,6 +33,22 @@ def _mock_client(*, config: object = _DEFAULT_CONFIG, headers: dict[str, str] | 
     header.get_header = MagicMock(return_value={} if headers is None else headers)
     mock_client.amc_client.header = header
     return mock_client
+
+
+class TestIsWikidotUrl:
+    """_is_wikidot_url の境界ケース"""
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "https://example.com:bad/path",
+            "https://legacy-site.wikidot.com:notaport/test",
+            "https://legacy-site.wikidot.com:8443/test",
+            "https://www.wikidot.com:444/test",
+        ],
+    )
+    def test_rejects_invalid_or_nonstandard_ports(self, url: str) -> None:
+        assert _is_wikidot_url(url) is False
 
 
 class TestRequestUtilEmpty:
@@ -437,6 +453,7 @@ class TestRequestUtilGet:
         [
             "http://legacy-site.wikidot.com.evil.test/test",
             "http://legacy-site.wikidot.com:8080/test",
+            "https://legacy-site.wikidot.com:8443/test",
         ],
     )
     def test_get_does_not_send_headers_outside_wikidot_http_origin(self, httpx_mock, url: str):
@@ -464,6 +481,23 @@ class TestRequestUtilGet:
 
         with pytest.raises(WikidotTransportSecurityException, match="Redirect refused"):
             RequestUtil.request(mock_client, "GET", [url])
+
+        assert len(httpx_mock.get_requests()) == 1
+
+    def test_post_rejects_redirect_from_credential_bearing_http_request_without_retry(self, httpx_mock):
+        """平文Cookie付きPOSTのredirectは追従も成功扱いも再試行もしない"""
+        url = "http://legacy-site.wikidot.com/test"
+        httpx_mock.add_response(url=url, method="POST", status_code=302, headers={"Location": "http://other.test/"})
+        mock_client = _mock_client(
+            config=AjaxModuleConnectorConfig(
+                attempt_limit=3,
+                retry_interval=0,
+            ),
+            headers={"Cookie": "WIKIDOT_SESSION_ID=abc;"},
+        )
+
+        with pytest.raises(WikidotTransportSecurityException, match="Redirect refused"):
+            RequestUtil.request(mock_client, "POST", [url])
 
         assert len(httpx_mock.get_requests()) == 1
 

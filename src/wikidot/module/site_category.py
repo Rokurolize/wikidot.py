@@ -10,7 +10,7 @@ and 40_admin-managesite.md for the schema and wire format this is built
 from.
 """
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import TYPE_CHECKING, Any
@@ -312,7 +312,7 @@ class SiteCategoryCollection:
                 return category
         raise KeyError(f"Category not found: {name}")
 
-    def __iter__(self) -> Iterable[SiteCategory]:
+    def __iter__(self) -> Iterator[SiteCategory]:
         """Iterate over categories"""
         return iter(self.categories)
 
