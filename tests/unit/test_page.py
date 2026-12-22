@@ -8157,11 +8157,20 @@ class TestPageBacklinksAndWatch:
     """Page.get_backlinks / watch / get_watchersのテスト"""
 
     def test_get_backlinks(self, mock_page_with_id: Page) -> None:
+        """live 2026-12-22 body shape: Backlinks + Inclusions h2 sections"""
+        body = (
+            "<h1>Other pages that depend on this page</h1>"
+            '<h2>Backlinks</h2><ul><li><a href="/linker">Linker (linker)</a></li></ul>'
+            "<h2>Inclusions (using <tt>[[include]]</tt>)</h2><ul></ul>"
+        )
         mock_response = MagicMock()
-        mock_response.json.return_value = {"status": "ok", "body": "<div>backlinks</div>"}
+        mock_response.json.return_value = {"status": "ok", "body": body}
         mock_page_with_id.site.amc_request = MagicMock(return_value=[mock_response])
 
-        assert mock_page_with_id.get_backlinks() == "<div>backlinks</div>"
+        assert mock_page_with_id.get_backlinks() == body
+        request = mock_page_with_id.site.amc_request.call_args[0][0][0]
+        assert request["moduleName"] == "backlinks/BacklinksModule"
+        assert request["page_id"] == mock_page_with_id.id
 
     def test_watch(self, mock_page_with_id: Page) -> None:
         mock_response = MagicMock()
@@ -8217,11 +8226,21 @@ class TestPageRenameExtended:
     """Page.rename (fixdeps/force/locks/leftDeps) と get_rename_backlinksのテスト"""
 
     def test_get_rename_backlinks(self, mock_page_with_id: Page) -> None:
+        """live 2026-12-22 body shape: checkbox id carries rename-dep-fix-<page_id>"""
+        body = (
+            '<table class="form"><tr><td><a href="/linker">Linker (linker)</a></td>'
+            '<td><input type="checkbox" class="checkbox" id="rename-dep-fix-12345"/></td></tr></table>'
+        )
         mock_response = MagicMock()
-        mock_response.json.return_value = {"status": "ok", "body": "<div>backlinks</div>"}
+        mock_response.json.return_value = {"status": "ok", "body": body}
         mock_page_with_id.site.amc_request = MagicMock(return_value=[mock_response])
 
-        assert mock_page_with_id.get_rename_backlinks() == "<div>backlinks</div>"
+        result = mock_page_with_id.get_rename_backlinks()
+        assert result == body
+        assert 'id="rename-dep-fix-12345"' in result
+        request = mock_page_with_id.site.amc_request.call_args[0][0][0]
+        assert request["moduleName"] == "rename/RenameBacklinksModule"
+        assert request["page_id"] == mock_page_with_id.id
 
     def test_rename_with_fixdeps(self, mock_page_with_id: Page, page_rename_success: dict[str, Any]) -> None:
         mock_response = MagicMock()

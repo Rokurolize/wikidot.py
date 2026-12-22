@@ -124,7 +124,7 @@ class TestDashboardSitesResignAndRestore:
         assert body["event"] == "memberSignOff"
 
     def test_set_storage_limit_passes_raw_fields(self, mock_client):
-        """未実測フォームは生dictをそのまま送る"""
+        """Pro限定フォームの生dictをそのまま送る（フィールド名は未実測のまま）"""
         DashboardSites.set_storage_limit(mock_client, 10, {"limit": "500"})
 
         body = _last_body(mock_client)
@@ -133,34 +133,35 @@ class TestDashboardSitesResignAndRestore:
         assert body["limit"] == "500"
 
 
-#: DSListModule row fixture, based on the 2026-07-29 markup measurement
-#: recorded in 70_account.md ("一覧モジュールの行マークアップ")
+#: DSListModule row fixture, based on the 2026-07-29 measurement and
+#: re-verified live 2026-12-22 (live rows always include span.deleted with
+#: text "true"/"false"; active rows carry "false", not an absent span)
 DS_LIST_MODULE_BODY = """
 <div class="site">
-  <a class="thumbnail-site" href="http://foo.wikidot.com">
-    <img class="thumbnail-site" src="http://foo.wikidot.com/local--files/favicon/foo.png" />
+  <a class="thumbnail-site" href="https://foo.wikidot.com">
+    <img class="thumbnail-site" src="https://foo.wikidot.com/local--files/favicon/foo.png" />
   </a>
-  <div class="name"><a href="http://foo.wikidot.com">Foo Site</a></div>
-  <div class="url">http://foo.wikidot.com</div>
-  <a class="btn" href="/account/sites#/manage/123456">Manage</a>
+  <div class="name"><a href="https://foo.wikidot.com">Foo Site</a></div>
+  <div class="url">foo.wikidot.com</div>
   <div class="data">
     <span class="activity">12</span>
     <span class="site-id">123456</span>
     <span class="unix-name">foo</span>
     <span class="tagline">A test site</span>
+    <span class="deleted">false</span>
     <span class="occupation">admin</span>
   </div>
 </div>
-<div class="site">
-  <div class="name"><a href="http://bar.wikidot.com">Bar Site</a></div>
-  <div class="url">http://bar.wikidot.com</div>
+<div class="site site-del">
+  <div class="name"><a href="https://bar.wikidot.com">Bar Site</a></div>
+  <div class="url">bar.wikidot.com</div>
   <div class="data">
     <span class="activity">0</span>
     <span class="site-id">654321</span>
     <span class="unix-name">bar</span>
     <span class="tagline"></span>
+    <span class="deleted">true</span>
     <span class="occupation">member</span>
-    <span class="deleted"></span>
   </div>
 </div>
 """
@@ -191,7 +192,7 @@ class TestDashboardSiteAcquireAll:
         assert isinstance(site, DashboardSite)
         assert site.site_id == 123456
         assert site.title == "Foo Site"
-        assert site.url == "http://foo.wikidot.com"
+        assert site.url == "foo.wikidot.com"
         assert site.unix_name == "foo"
         assert site.tagline == "A test site"
         assert site.role == "admin"

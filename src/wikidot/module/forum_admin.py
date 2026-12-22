@@ -296,11 +296,14 @@ class ForumLayout:
         """
         Remove a group and every category in it. Destructive and irreversible
 
-        Wikidot's own UI refuses to delete a non-empty group client-side;
-        whether the server re-validates this is unconfirmed, so this
-        method does not attempt the same check — pass confirm=True to
-        acknowledge you want the group (and its categories) gone
-        regardless.
+        Wikidot's own UI refuses to delete a non-empty group client-side,
+        and the server also re-validates this: verified live 2026-12-22 on
+        sandbox-for-codex2, attempting `save()` after removing a group whose
+        category still had a thread returned status `not_ok` with message
+        "One of the categories marked for deletion was not empty" and both
+        the group and category remained. This method still does not pre-check
+        client-side; pass confirm=True and handle the server error if the
+        group/category is non-empty.
 
         Parameters
         ----------
@@ -327,9 +330,13 @@ class ForumLayout:
         Remove a single category from a group. Destructive and irreversible
 
         Wikidot's own UI refuses to delete a category that still has
-        threads client-side (see `category.number_threads`); whether the
-        server re-validates this is unconfirmed, so pass confirm=True to
-        acknowledge you want it gone regardless.
+        threads client-side (see `category.number_threads`), and the server
+        also re-validates this: verified live 2026-12-22 on
+        sandbox-for-codex2, attempting `save()` after removing a category
+        with one thread returned status `not_ok` with message "One of the
+        categories marked for deletion was not empty" and the category
+        remained. Pass confirm=True to acknowledge the removal; handle the
+        server error if the category is non-empty.
 
         Parameters
         ----------

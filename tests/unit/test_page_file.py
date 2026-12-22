@@ -1353,10 +1353,16 @@ class TestPageFileCollectionActions:
         page = MagicMock()
         page.id = 1
         response = MagicMock()
-        response.json.return_value = {"status": "ok", "body": "<div>manager</div>"}
+        response.json.return_value = {
+            "status": "ok",
+            "body": '<div class="file-manager-box"><h1>File manager</h1></div>',
+        }
         page.site.amc_request.return_value = [response]
 
-        assert PageFileCollection.get_manager(page) == "<div>manager</div>"
+        assert PageFileCollection.get_manager(page) == '<div class="file-manager-box"><h1>File manager</h1></div>'
+        body = page.site.amc_request.call_args[0][0][0]
+        assert body["moduleName"] == "files/manager/FileManagerModule"
+        assert body["pageId"] == 1
 
     def test_multi_upload_complete(self):
         page = MagicMock()

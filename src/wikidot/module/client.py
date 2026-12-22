@@ -594,9 +594,13 @@ class ClientSiteAccessor:
         """
         Set a site's file storage limit
 
-        Unmeasured: the form fields of limit-site-<siteId> could not be
-        captured during the investigation (no Pro site available). Pass the
-        exact field names/values as sent by the real form.
+        Field names of `limit-site-<siteId>` remain unmeasured: no Pro
+        account/site is available among the sandbox accounts A-C, so
+        `dashboard/sites/DSListModule` renders no limit form and
+        `DashboardSitesAction/setStorageLimit` only returned status
+        `not_ok` ("This option is for at least Pro Lite accounts. Please
+        consider upgrading.") on live 2026-12-22. Pass the exact field
+        names/values as sent by the real Pro-site form.
 
         Parameters
         ----------

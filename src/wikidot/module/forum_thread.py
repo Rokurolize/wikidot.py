@@ -1369,12 +1369,14 @@ class ForumThread:
         -------
         ForumThread | None
             The created thread, or None if the response did not include a
-            recognizable thread ID. `60_forum.md`'s survey of
-            `ForumAction/createPageDiscussionThread` only confirmed the
-            request parameter (`page_id`); the response schema was not
-            captured, so this does not assume a `threadId` field is
-            present and guess-parse it — callers that get None back can
-            still locate the thread via the page's `/comments/show` view
+            recognizable thread ID. Verified live 2026-12-22 on
+            sandbox-for-codex.wikidot.com (run-owned page
+            `wikidotpy-wire-verify-20261222-discuss`, page ID 1470382107):
+            `ForumAction/createPageDiscussionThread` returns
+            `{"status": "ok", "thread_id": <int>, "thread_unix_title": ...}`
+            — the live field is snake_case `thread_id` (not `threadId`).
+            Callers that get None back can still locate the thread via the
+            page's `/comments/show` view.
 
         Raises
         ------
@@ -1392,8 +1394,8 @@ class ForumThread:
                 }
             ]
         )[0].json()
-        thread_id = response.get("threadId")
-        if not isinstance(thread_id, int):
+        thread_id = response.get("thread_id")
+        if not isinstance(thread_id, int) or isinstance(thread_id, bool):
             return None
         return ForumThread.get_from_id(site, thread_id)
 

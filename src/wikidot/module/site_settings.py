@@ -212,11 +212,13 @@ class SiteSettingsAccessor:
         module_name : str
             Manage Site module to fetch the `categories` array from before
             mutating (e.g. "managesite/ManageSitePermissionsModule").
-            Matches the module that would render the area being changed —
-            it is unconfirmed whether every categories-rendering module
-            echoes back the same full 24-field schema, so this fetches
-            from the module for the area actually being saved rather than
-            a single fixed one
+            Matches the module that would render the area being changed.
+            Verified live 2026-12-22 across all seven categories-backed
+            modules (Permissions, License, Navigation, Templates, PageRate,
+            PerPageDiscussion, Appearance): every module returned the same
+            full 24-field schema for all categories on the test site, so
+            this still fetches from the module for the area actually being
+            saved rather than a single fixed one.
         action : str
             AMC action for the save request (e.g. "ManageSiteAction")
         event : str
@@ -715,11 +717,11 @@ class SiteSettingsAccessor:
             Allow joining with a password. None keeps the current value
         password : str | None, default None
             Join password (used when by_password is True). None keeps the
-            current value. **Note**: it is unconfirmed whether Wikidot
-            actually echoes the real current password back in this form
-            (services commonly blank password fields for security) — if
-            you are changing another field on a password-gated site,
-            pass the password explicitly rather than relying on this
+            current value. Verified live 2026-12-22 on sandbox-for-codex
+            and sandbox-for-codex2: Wikidot does echo the real current join
+            password back in plaintext in this form's password input, and
+            `get_access_policy` reads it back (saving a new password and
+            re-fetching returned the new value)
         allow_hotlink : bool | None, default None
         landing_page : str | None, default None
             Fullname of the page shown to non-members when privacy is

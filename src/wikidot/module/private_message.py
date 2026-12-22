@@ -1317,10 +1317,15 @@ class PrivateMessage:
 # sites and other users, rendered by dashboard/messages/DM*Module. Row
 # markup for DMApplicationsModule/DMContactsModule was measured 2026-07-29
 # and is parsed into SiteJoinApplication/Contact below (DMApplicationsModule
-# rows follow the same tr.message[data-href] pattern as inbox/sent). Row
-# markup for DMInvitationsModule was not captured (no invitations existed on
-# the investigation account), so its listing function still returns raw
-# rendered HTML.
+# rows follow the same tr.message[data-href] pattern as inbox/sent).
+# Row markup for DMInvitationsModule was captured live 2026-12-22 on
+# sandbox-for-codex.wikidot.com (account B, invitation created by account A):
+# each row is `tr.message[data-href="#/invitations/<id>"]` with `span.from`
+# holding the inviting printuser, `span.preview` containing
+# `span.subject` (site URL) + " — " + invitation message, and
+# `span.date > span.odate`; DMViewInvitationModule renders a `.pmessage`
+# detail with the site link/body and `accept(<id>)` / `throwAway(<id>)`
+# action links. The listing function keeps returning raw rendered HTML.
 # ----------------------------------------------------------------------
 
 
@@ -1330,6 +1335,14 @@ def get_invitations_html(client: "Client", page: int = 1) -> str:
     Fetch a page of the account's pending site invitations (raw HTML)
 
     Wraps `dashboard/messages/DMInvitationsModule`.
+
+    Verified against live Wikidot (sandbox-for-codex.wikidot.com) on
+    2026-12-22 with a real invitation sent from account A to account B:
+    the module accepts `page` and returns a `table#messages-list` whose rows
+    are `tr.message[data-href="#/invitations/<id>"]` (id usable as the
+    `item` argument of `get_invitation_detail_html`), with `span.from`
+    (inviting printuser), `span.preview` (`span.subject` = site URL,
+    followed by " — " and the message) and `span.date > span.odate`.
 
     Parameters
     ----------
@@ -1358,6 +1371,13 @@ def get_invitation_detail_html(client: "Client", item: int) -> str:
     Fetch the detail HTML of a single site invitation
 
     Wraps `dashboard/messages/DMViewInvitationModule`.
+
+    Verified against live Wikidot (sandbox-for-codex.wikidot.com) on
+    2026-12-22 (invitation item 105964): the body is a `div.pmessage` with a
+    header (invited site link, inviting printuser, date), body (invitation
+    message), and footer action links calling
+    `WIKIDOT.modules.DMViewInvitationModule.accept(<id>)` /
+    `throwAway(<id>)`.
 
     Parameters
     ----------
@@ -1390,16 +1410,26 @@ class SiteJoinApplication:
     admin's view of incoming applications to their own site.
 
     Row markup was measured 2026-07-29 (see `70_account.md` "一覧モジュールの
-    行マークアップ" / "行の属性"): each row is `tr.message` with
+    行マークアップ" / "行の属性") and re-verified live 2026-12-22 on
+    sandbox-for-codex.wikidot.com (account B, application item 650237):
+    each row is `tr.message` with
     `data-href="#/applications/<item_id>"` (the same pattern as the inbox/sent
-    `tr.message[data-href]`), plus `span.from` / `span.subject` /
-    `span.preview` / `span.date > span.odate`. The row does not carry a
+    `tr.message[data-href]`). Live row contents are `span.from` = status
+    text (`"pending"`), `span.preview` containing nested `span.subject`
+    (the target site URL) followed by " — " and the application text, and
+    `span.date > span.odate` (submitted_at). The row does not carry a
     site_id, so this object cannot drive
     `DashboardSitesAction/removeApplication` (which takes a site_id, not this
     item_id) directly; use `ClientSiteAccessor.remove_application(site_id)`
-    with a site_id obtained elsewhere if you need to withdraw an application.
-    Extracting a site_id from `DMViewApplicationModule`'s response was not
-    attempted since that response's structure is unmeasured.
+    with a site_id obtained elsewhere (or via `fetch_site_id()`) if you need
+    to withdraw an application.
+
+    `DMViewApplicationModule`'s detail HTML was captured live 2026-12-22:
+    it is a `div.pmessage` whose header `dl` has "You are applying to" with
+    the target site link, then status/date; its body `dl` has the
+    "Body" text; and its message-actions link calls
+    `DMViewMessageModule.replyMessage(<site_id>)` (for item 650237:
+    `replyMessage(5301522)`), which exposes the numeric target site ID.
 
     Attributes
     ----------
@@ -1409,11 +1439,14 @@ class SiteJoinApplication:
         Application ID (tail of `tr.message`'s data-href), usable as the
         `item` parameter of `DMViewApplicationModule`
     from_site : str
-        Text of span.from (the site the application was submitted to)
+        Text of span.from. Despite the historical attribute name, live
+        Wikidot renders the application status here (observed: `"pending"`);
+        the target site URL is in `subject`/`preview`
     subject : str
-        Text of span.subject
+        Text of span.subject (live: the target site URL, e.g.
+        `"https://sandbox-for-codex.wikidot.com"`)
     preview : str
-        Text of span.preview
+        Text of span.preview (live: `"<subject> — <application text>"`)
     submitted_at : datetime
         Submission date and time (span.date > span.odate)
     """
@@ -1451,6 +1484,46 @@ class SiteJoinApplication:
             If not logged in
         """
         return get_application_detail_html(self.client, self.item_id)
+
+    def fetch_site_id(self) -> int:
+        """
+        Fetch and extract the target site ID from this application's detail HTML
+
+        Verified against live Wikidot (sandbox-for-codex.wikidot.com) on
+        2026-12-22: `DMViewApplicationModule`'s Delete action link inside
+        `.message-actions` carries the target site ID in
+        `DMViewMessageModule.replyMessage(<site_id>)`. Only the action link's
+        `onclick` is parsed (not the applicant's message body), and the
+        action must be unambiguous.
+
+        Returns
+        -------
+        int
+            Target site ID
+
+        Raises
+        ------
+        LoginRequiredException
+            If not logged in
+        NoElementException
+            If the detail HTML has no single recognizable Delete action site ID
+        """
+        detail_html = self.fetch_detail_html()
+        soup = BeautifulSoup(detail_html, "lxml")
+        matches: list[int] = []
+        for link in soup.select("div.message-actions a[onclick]"):
+            onclick = str(link.get("onclick", ""))
+            match = re.fullmatch(
+                r"\s*WIKIDOT\.modules\.DMViewMessageModule\.replyMessage\((\d+)\)\s*",
+                onclick,
+            )
+            if match is not None:
+                matches.append(int(match.group(1)))
+        if len(matches) != 1:
+            raise exceptions.NoElementException(
+                f"Site ID is not uniquely found in application detail action HTML for item: {self.item_id}"
+            )
+        return matches[0]
 
     @staticmethod
     def _parse_row(client: "Client", row: Tag) -> "SiteJoinApplication | None":
@@ -1545,6 +1618,12 @@ def get_application_detail_html(client: "Client", item: int) -> str:
     Fetch the detail HTML of a single site join application
 
     Wraps `dashboard/messages/DMViewApplicationModule`.
+
+    Verified against live Wikidot (sandbox-for-codex.wikidot.com) on
+    2026-12-22 (application item 650237): the body is a `div.pmessage` with
+    a header `dl` ("You are applying to" site link, status, date), body
+    `dl` ("Body" text), and a message-actions link whose onclick calls
+    `DMViewMessageModule.replyMessage(<site_id>)` (the target site ID).
 
     Parameters
     ----------

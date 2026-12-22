@@ -456,18 +456,23 @@ class PageFileCollection(list["PageFile"]):
     @staticmethod
     def get_manager(page: "Page") -> str:
         """
-        Get the rendered site-wide file manager view (files/manager/FileManagerModule)
+        Get the rendered site-wide file manager summary (files/manager/FileManagerModule)
 
-        The exact parameter set for a manager view scoped beyond a single
-        page was not captured during wire-format research (only that this
-        module exists, per 32_tasks.md Task 3-5); this sends `pageId` as
-        the one documented per-page parameter shape and returns the raw
-        body, which callers can parse or otherwise use as-is.
+        Verified against live Wikidot (sandbox-for-codex.wikidot.com) on
+        2026-12-22: Wikidot's own PageFilesModule.js calls this module with
+        `{pageId: WIKIREQUEST.info.pageId}`, so this method sends `pageId`
+        to match the live UI request. The live module ignores that parameter
+        (identical body with pageId, page_id, or no parameter) and returns a
+        site-wide storage summary (`div.file-manager-box` with total/used/
+        storage-left and file count), not a page-scoped file list; use
+        `PageFileCollection.acquire(page)` for a page's files. Returns the
+        raw body, which callers can parse or use as-is.
 
         Parameters
         ----------
         page : Page
-            Page to scope the file manager view to
+            Page providing the `pageId` sent in the request (the live
+            module response itself is site-wide)
 
         Returns
         -------

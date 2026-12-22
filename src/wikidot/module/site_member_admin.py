@@ -15,13 +15,16 @@ here too (see `site_block.py` for the underlying parsing).
 See plan/32_tasks.md Task 2-1..2-6 for the task breakdown this follows.
 """
 
+import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from bs4 import BeautifulSoup
 
+from ..common.exceptions import WikidotStatusCodeException
 from ..connector.ajax import require_body
 from ..util.amc_body import checkbox, flag, json_param, omit_falsy
+from ..util.parser import user as user_parser
 from .site_block import IpBlock, UserBlock
 from .site_member import SiteMember
 
@@ -95,25 +98,27 @@ class MemberAccessor:
 
         Notes
         -----
-        Row markup for `ManageSiteMembersListModule` was confirmed live
-        2026-07-29 (see 40_admin-managesite.md): 1st `td` is
-        `span.printuser`, 2nd is `span.odate` (join date), 3rd is a
-        Bootstrap options dropdown; a leading `th`-only header row is
-        skipped by `SiteMember._parse`. `ManageSiteModeratorsModule` /
-        `ManageSiteAdminsModule` were **not** confirmed (the test site had
-        no moderators/admins to render), but are assumed to share this
-        shape since Wikidot's server templates consistently render member
-        rows through the shared `WIKIDOT.render.printuser` partial.
+        Row markup was verified live 2026-12-22 on sandbox-for-codex.wikidot.com
+        (4 members, 1 moderator, 2 admins): `ManageSiteMembersListModule`
+        renders 3-td rows (`span.printuser`, `span.odate` join date, options
+        dropdown); `ManageSiteModeratorsModule` and `ManageSiteAdminsModule`
+        render 2-td rows (`span.printuser` plus an options/remove control and
+        no join date; the admin row for the master admin also carries
+        "(Master Admin)" text). All three share the `span.printuser` first
+        cell, and `SiteMember._parse` parses all three correctly; a leading
+        `th`-only header row is skipped by `SiteMember._parse`.
 
-        **Pagination is unconfirmed.** The test site's 6 members did not
-        render a `div.pager` at all, so whether the admin panel uses the
-        same `div.pager` markup as the public `membership/MembersListModule`
-        (vs. Bootstrap-style pagination) could not be verified -- Wikidot's
-        own client (`loadMemberList`) just re-requests with `page` and does
-        not itself track a total page count. The `page` parameter is
-        confirmed correct either way; single-page results (the common case)
-        are unaffected. Re-verify against a site with enough members to
-        paginate before relying on multi-page results.
+        **Pagination markup remains unverified.** The sandbox site has only
+        4 members (the credential store has only accounts A-C, and creating
+        more accounts is out of bounds), so page 1 renders no pager at all;
+        sending `page=2` returns an empty table (0 rows) and `perPage` is
+        ignored. The `page` request parameter itself is correct (Wikidot's
+        own `loadMemberList` re-requests the module with `page`), and
+        single-page results (the common case) are verified. Whether
+        multi-page responses render the public `div.pager` markup used by
+        `_get_paginated` or Bootstrap-style pagination cannot be captured
+        without a site with enough members to paginate; re-verify before
+        relying on multi-page results.
         """
         members: list[SiteMember] = []
 
@@ -234,20 +239,54 @@ class MemberAccessor:
             ]
         )
 
+    def _resolve_moderator_record_id(self, user_id: int) -> int | None:
+        """Resolve a moderator's user ID to Wikidot's internal moderatorId"""
+        module_name = "managesite/members/ManageSiteModeratorsModule"
+        response = self.site.amc_request([{"moduleName": module_name, "page": 1}])[0]
+        html = BeautifulSoup(require_body(response, module_name), "lxml")
+        for row in html.select("tr"):
+            user_elem = row.select_one("span.printuser")
+            manage_link = row.select_one("a[onclick*='moderatorPermissions']")
+            if user_elem is None or manage_link is None:
+                continue
+            match = re.search(
+                r"moderatorPermissions\s*\(\s*event\s*,\s*(\d+)",
+                str(manage_link.get("onclick", "")),
+            )
+            if match is None:
+                continue
+            try:
+                parsed_user = user_parser(self.site.client, user_elem)
+            except ValueError:
+                continue
+            if parsed_user.id == user_id:
+                return int(match.group(1))
+        return None
+
     def get_moderator_permissions_form(self, moderator_id: int) -> dict[str, Any]:
         """
         Fetch the raw `sm-mod-perms-form` HTML for a moderator
 
-        **未実測**: the test site used for this research had no moderators,
-        so `sm-mod-perms-form`'s field names could not be captured (see
-        35_form-fields.md). Returns the raw rendered HTML body instead of a
-        typed structure -- inspect it yourself and pass the exact field
-        names to `save_moderator_permissions`.
+        Verified live against Wikidot (sandbox-for-codex.wikidot.com) on
+        2026-12-22: the module keys on Wikidot's internal moderator record ID
+        (`moderatorId`, e.g. 31193), NOT the moderator's user ID (passing user
+        ID 10382670 returns status "not_ok" / "No such moderator."). That
+        record ID appears in the moderators list as
+        `moderatorPermissions(event, <record_id>)`; this method accepts a user
+        ID (as documented, obtainable from `get_moderators()`) and resolves it
+        through the moderators list when Wikidot rejects it, and also accepts
+        the record ID directly. Returns the raw rendered HTML body so callers
+        inspect the fields themselves (live form fields: hidden `moderatorId`;
+        checkboxes `pages` for "Moderate pages" and a separate server field
+        `forum` for "Moderate forum" — note the live template currently names
+        BOTH checkbox inputs `pages`, while the server still reads `forum`; see
+        `save_moderator_permissions`).
 
         Parameters
         ----------
         moderator_id : int
-            Moderator's user ID (obtainable from `get_moderators()`)
+            Moderator's user ID (obtainable from `get_moderators()`), or the
+            internal moderator record ID used by Wikidot's moderators list
 
         Returns
         -------
@@ -255,23 +294,44 @@ class MemberAccessor:
             `{"body": <raw HTML string>}`
         """
         module_name = "managesite/ManageSiteModeratorPermissionsModule"
-        response = self.site.amc_request([{"moduleName": module_name, "moderatorId": moderator_id}])[0]
+        try:
+            response = self.site.amc_request([{"moduleName": module_name, "moderatorId": moderator_id}])[0]
+        except WikidotStatusCodeException as e:
+            is_no_such_moderator = (
+                e.status_code == "not_ok"
+                and isinstance(e.response, dict)
+                and e.response.get("message") == "No such moderator."
+            )
+            if not is_no_such_moderator:
+                raise
+            record_id = self._resolve_moderator_record_id(moderator_id)
+            if record_id is None or record_id == moderator_id:
+                raise
+            response = self.site.amc_request([{"moduleName": module_name, "moderatorId": record_id}])[0]
         return {"body": require_body(response, module_name)}
 
     def save_moderator_permissions(self, **fields: Any) -> None:
         """
         Save moderator permissions (`saveModeratorPermissions`)
 
-        **未実測**: `sm-mod-perms-form`'s field names are unknown (see
-        `get_moderator_permissions_form`). Pass the exact field names/values
-        Wikidot's form uses as keyword arguments; this method does not
-        validate, transform, or default them (unlike the typed
-        `site.settings.*` methods).
+        Field names captured live against sandbox-for-codex.wikidot.com on
+        2026-12-22: `moderatorId` (hidden input, Wikidot's internal moderator
+        record ID — see `get_moderator_permissions_form`) plus checkbox
+        fields `pages` ("Moderate pages") and `forum` ("Moderate forum").
+        The live form HTML currently renders both checkboxes with
+        `name="pages"`, so the browser UI cannot set them independently; the
+        server itself still reads `pages` and `forum` separately (verified:
+        sending `moderatorId=31193, pages="on"` kept pages checked and
+        forum unchecked; sending `forum="on"` kept forum checked and pages
+        unchecked; sending both checked both). This method does not validate,
+        transform, or default fields — pass the exact fields/values to send
+        verbatim.
 
         Parameters
         ----------
         **fields : Any
-            Raw form fields to submit verbatim
+            Raw form fields to submit verbatim (e.g. `moderatorId=31193,
+            pages="on", forum="on"`)
         """
         self.site.amc_request(
             [
@@ -467,6 +527,14 @@ class MemberAccessor:
     def block_user(self, user: "AbstractUser | int", reason: str = "") -> None:
         """
         Block a user from the site
+
+        Verified live 2026-12-22 on sandbox-for-codex.wikidot.com:
+        blocking a current site member returns status `user_member` (the
+        request raises `WikidotStatusCodeException`); remove the member first
+        (`remove(..., ban=True)` is the combined remove-and-ban flow) or
+        block a non-member user. Blocking a non-member succeeded and the row
+        appeared in `ManageSiteUserBlocksModule` (4-td row: user printuser,
+        date `span.odate`, reason, remove action).
 
         Parameters
         ----------

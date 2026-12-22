@@ -4,6 +4,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from wikidot.common.exceptions import WikidotStatusCodeException
 from wikidot.module.site import Site
 from wikidot.module.site_block import IpBlock, UserBlock
 from wikidot.module.site_member_admin import MemberAccessor, UserSearchResult, _user_id
@@ -174,6 +175,51 @@ class TestRemoveAndChangeMaster:
         assert call_body["moduleName"] == "managesite/ManageSiteModeratorPermissionsModule"
         assert call_body["moderatorId"] == 7
 
+    def test_get_moderator_permissions_form_resolves_user_id_to_record_id(self):
+        """live 2026-12-22: module keys on moderator record ID, not user ID"""
+        site = MagicMock()
+        site.client = MagicMock()
+        no_such_moderator = WikidotStatusCodeException(
+            "not_ok", "not_ok", {"status": "not_ok", "message": "No such moderator."}
+        )
+        moderators_response = MagicMock()
+        moderators_response.json.return_value = {
+            "body": """
+                <table><tr>
+                    <td>
+                        <span class="printuser avatarhover">
+                            <a href="https://www.wikidot.com/user:info/lambert-eggman"
+                               onclick="WIKIDOT.page.listeners.userInfo(10382670); return false;">lambert-eggman</a>
+                        </span>
+                    </td>
+                    <td>
+                        <a href="javascript:;"
+                           onclick="WIKIDOT.modules.ManageSiteModeratorsModule.listeners.moderatorPermissions(event, 31193)">
+                            <i class="icon-cog"></i> Manage</a>
+                    </td>
+                </tr></table>
+            """
+        }
+        form_response = MagicMock()
+        form_response.json.return_value = {"body": '<form id="sm-mod-perms-form"></form>'}
+        site.amc_request.side_effect = [
+            no_such_moderator,
+            [moderators_response],
+            [form_response],
+        ]
+
+        with patch("wikidot.module.site_member_admin.user_parser") as mock_user_parser:
+            parsed_user = MagicMock()
+            parsed_user.id = 10382670
+            mock_user_parser.return_value = parsed_user
+            result = MemberAccessor(site).get_moderator_permissions_form(10382670)
+
+        assert result == {"body": '<form id="sm-mod-perms-form"></form>'}
+        first_call, list_call, retry_call = site.amc_request.call_args_list
+        assert first_call[0][0][0]["moderatorId"] == 10382670
+        assert list_call[0][0][0]["moduleName"] == "managesite/members/ManageSiteModeratorsModule"
+        assert retry_call[0][0][0]["moderatorId"] == 31193
+
     def test_save_moderator_permissions_passes_fields_verbatim(self):
         site = MagicMock()
         MemberAccessor(site).save_moderator_permissions(foo="bar", baz=1)
@@ -183,6 +229,91 @@ class TestRemoveAndChangeMaster:
         assert body["event"] == "saveModeratorPermissions"
         assert body["foo"] == "bar"
         assert body["baz"] == 1
+
+    def test_resolve_moderator_record_id_handles_malformed_rows_and_no_match(self):
+        site = MagicMock()
+        site.client = MagicMock()
+        response = MagicMock()
+        response.json.return_value = {
+            "body": """
+                <table>
+                    <tr><th>header</th></tr>
+                    <tr><td><span class="printuser">
+                        <a onclick="WIKIDOT.page.listeners.userInfo(1)" href="#">U1</a>
+                    </span></td></tr>
+                    <tr><td><a onclick="moderatorPermissions(event, 1)">Manage</a></td></tr>
+                    <tr><td><span class="printuser">
+                        <a onclick="WIKIDOT.page.listeners.userInfo(2)" href="#">U2</a>
+                    </span></td>
+                    <td><a onclick="moderatorPermissions(event, notanumber)">Manage</a></td></tr>
+                    <tr><td><span class="printuser">
+                        <a onclick="WIKIDOT.page.listeners.userInfo(3)" href="#">U3</a>
+                    </span></td>
+                    <td><a onclick="moderatorPermissions(event, 33)">Manage</a></td></tr>
+                    <tr><td><span class="printuser">
+                        <a onclick="WIKIDOT.page.listeners.userInfo(4)" href="#">U4</a>
+                    </span></td>
+                    <td><a onclick="moderatorPermissions(event, 44)">Manage</a></td></tr>
+                </table>
+            """
+        }
+        site.amc_request.return_value = [response]
+        other_user = MagicMock()
+        other_user.id = 4
+        with patch(
+            "wikidot.module.site_member_admin.user_parser",
+            side_effect=[ValueError("bad user"), other_user],
+        ):
+            assert MemberAccessor(site)._resolve_moderator_record_id(2) is None
+
+    def test_get_moderator_permissions_form_reraises_other_errors(self):
+        site = MagicMock()
+        error = WikidotStatusCodeException("not_ok", "not_ok", {"message": "An error occurred"})
+        site.amc_request.side_effect = error
+
+        with pytest.raises(WikidotStatusCodeException) as exc_info:
+            MemberAccessor(site).get_moderator_permissions_form(7)
+
+        assert exc_info.value is error
+
+    def test_get_moderator_permissions_form_reraises_when_moderator_not_found(self):
+        site = MagicMock()
+        site.client = MagicMock()
+        error = WikidotStatusCodeException("not_ok", "not_ok", {"message": "No such moderator."})
+        empty_moderators = MagicMock()
+        empty_moderators.json.return_value = {"body": "<table></table>"}
+        site.amc_request.side_effect = [error, [empty_moderators]]
+
+        with pytest.raises(WikidotStatusCodeException) as exc_info:
+            MemberAccessor(site).get_moderator_permissions_form(7)
+
+        assert exc_info.value is error
+
+    def test_get_moderator_permissions_form_reraises_when_record_id_equals_input(self):
+        site = MagicMock()
+        site.client = MagicMock()
+        error = WikidotStatusCodeException("not_ok", "not_ok", {"message": "No such moderator."})
+        moderators_response = MagicMock()
+        moderators_response.json.return_value = {
+            "body": """
+                <table><tr>
+                    <td><span class="printuser">
+                        <a onclick="WIKIDOT.page.listeners.userInfo(7)" href="#">U7</a>
+                    </span></td>
+                    <td><a onclick="moderatorPermissions(event, 7)">Manage</a></td>
+                </tr></table>
+            """
+        }
+        site.amc_request.side_effect = [error, [moderators_response]]
+        parsed_user = MagicMock()
+        parsed_user.id = 7
+        with (
+            patch("wikidot.module.site_member_admin.user_parser", return_value=parsed_user),
+            pytest.raises(WikidotStatusCodeException) as exc_info,
+        ):
+            MemberAccessor(site).get_moderator_permissions_form(7)
+
+        assert exc_info.value is error
 
 
 class TestInvitations:
@@ -267,16 +398,24 @@ class TestBlocks:
     """Task 2-5: ブロック"""
 
     def test_get_blocked_users_parses_rows(self):
+        """live 2026-12-22 row shape: user, date, reason, action (4 tds)"""
         site = MagicMock()
         response = MagicMock()
         response.json.return_value = {
             "body": """
-                <table><tr>
-                    <td><span class="printuser">
-                        <a onclick="WIKIDOT.page.listeners.userInfo(1)" href="#">U1</a>
-                    </span></td>
-                    <td>spam</td>
-                </tr></table>
+                <table>
+                    <tr><th>User</th><th>Date</th><th>Reason</th><th></th></tr>
+                    <tr>
+                        <td><span class="printuser">
+                            <a onclick="WIKIDOT.page.listeners.userInfo(1)" href="#">U1</a>
+                        </span></td>
+                        <td class="hidden-phone"><span class="odate time_1797903269">22 Dec 2026 01:34</span></td>
+                        <td style="width: 50%;">spam</td>
+                        <td>
+                            <a onclick="WIKIDOT.modules.ManageSiteUserBlocksModule.listeners.deleteBlock(event, 1, 'U1')">Remove</a>
+                        </td>
+                    </tr>
+                </table>
             """
         }
         site.amc_request.return_value = [response]
@@ -292,17 +431,22 @@ class TestBlocks:
         assert call_body["moduleName"] == "managesite/blocks/ManageSiteUserBlocksModule"
 
     def test_get_blocked_ips_extracts_block_id_from_onclick(self):
+        """live 2026-12-22 row shape: ip, date, reason, action (4 tds)"""
         site = MagicMock()
         response = MagicMock()
         response.json.return_value = {
             "body": """
-                <table><tr>
-                    <td>1.2.3.4</td>
-                    <td>
-                        <a onclick="WIKIDOT.modules.ManageSiteIpBlocksModule.listeners.deleteBlock(event, 999, 'x')">unblock</a>
-                    </td>
-                    <td>abuse</td>
-                </tr></table>
+                <table>
+                    <tr><th>IP</th><th>Date</th><th>Reason</th><th></th></tr>
+                    <tr>
+                        <td>1.2.3.4</td>
+                        <td class="hidden-phone"><span class="odate time_1797903272">22 Dec 2026 01:34</span></td>
+                        <td style="width: 50%">abuse</td>
+                        <td>
+                            <a onclick="WIKIDOT.modules.ManageSiteIpBlocksModule.listeners.deleteBlock(event, 999, '1.2.3.4')">Remove</a>
+                        </td>
+                    </tr>
+                </table>
             """
         }
         site.amc_request.return_value = [response]
@@ -314,6 +458,26 @@ class TestBlocks:
         assert blocks[0].block_id == 999
         assert blocks[0].ip == "1.2.3.4"
         assert blocks[0].reason == "abuse"
+
+    def test_get_blocked_users_skips_printuser_without_td(self):
+        site = MagicMock()
+        response = MagicMock()
+        response.json.return_value = {
+            "body": """
+                <table>
+                    <tr><th><span class="printuser">
+                        <a onclick="WIKIDOT.page.listeners.userInfo(1)" href="#">U1</a>
+                    </span></th></tr>
+                </table>
+            """
+        }
+        site.amc_request.return_value = [response]
+
+        with patch("wikidot.module.site_block.user_parser") as mock_user_parser:
+            mock_user_parser.return_value = MagicMock()
+            blocks = MemberAccessor(site).get_blocked_users()
+
+        assert blocks == []
 
     def test_get_blocked_users_skips_rows_without_printuser(self):
         site = MagicMock()
