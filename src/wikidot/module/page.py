@@ -3182,10 +3182,15 @@ class Page:
         """
         Get pages linking to this page (backlinks/BacklinksModule)
 
-        Returns the raw HTML rather than a parsed list; the exact markup
-        was not captured during wire-format research (same caveat as
-        get_rename_backlinks(), which uses a different, rename-specific
-        module).
+        Verified against live Wikidot (sandbox-for-codex.wikidot.com) on
+        2026-12-22 on run-owned page
+        `wikidotpy-wire-verify-20261222-target`. Returns the raw HTML body
+        rather than a parsed list. The live body is an `h1` heading followed
+        by `h2` "Backlinks" and `h2` "Inclusions (using [[include]])"
+        sections; each populated section contains a `ul > li > a` (one per
+        linking/including page, href `/<fullname>`, link text
+        `"<title> (<fullname>)"`), with an extra `Edit` link for inclusions.
+        Empty sections render a plain-text "No pages ..." line.
 
         Returns
         -------
@@ -3617,14 +3622,20 @@ class Page:
         """
         Get pages linking to this page, for building rename()'s fixdeps (rename/RenameBacklinksModule)
 
-        Returns the rendered HTML listing backlink pages with checkboxes;
-        the IDs of the ones a caller wants fixed up are what `rename()`'s
-        `fixdeps` expects. The exact list markup was not captured during
-        wire-format research (only the request/response shape is
-        documented: `{page_id}` in, checked IDs comma-joined into
-        `fixdeps` on rename), so this returns the raw body rather than a
-        parsed ID list; parse the HTML yourself until the markup is
-        confirmed.
+        Verified against live Wikidot (sandbox-for-codex.wikidot.com) on
+        2026-12-22 on run-owned `wikidotpy-wire-verify-20261222-target`
+        (linked from `...-linker` and included by `...-includer`). Returns
+        the rendered HTML listing backlink pages with checkboxes; the IDs of
+        the ones a caller wants fixed up are what `rename()`'s `fixdeps`
+        expects (comma-joined by `rename`). The live markup is a
+        `table.form` with one row per linking/including page: the page link
+        and `<input type="checkbox" class="checkbox"
+        id="rename-dep-fix-<page_id>"/>`. Note the page ID is only in the
+        checkbox `id` attribute — there is no `name` or `value` attribute on
+        the live checkboxes (and an empty result is a single plain-text
+        "No pages directly link or include this page." line). This method
+        returns the raw body rather than a parsed ID list; parse
+        `input[id^="rename-dep-fix-"]` yourself and strip the prefix.
 
         Returns
         -------

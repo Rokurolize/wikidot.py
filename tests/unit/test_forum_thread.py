@@ -3304,7 +3304,12 @@ class TestForumThreadCreateForPage:
     ) -> None:
         mock_site_no_http.client.login_check = MagicMock()
         create_response = MagicMock()
-        create_response.json.return_value = {"status": "ok", "threadId": 3001}
+        # live 2026-12-22 capture: snake_case thread_id (not threadId)
+        create_response.json.return_value = {
+            "status": "ok",
+            "thread_id": 3001,
+            "thread_unix_title": "test-thread",
+        }
         fetch_response = MagicMock()
         fetch_response.json.return_value = forum_thread_detail
         mock_site_no_http.amc_request = MagicMock(side_effect=[[create_response], [fetch_response]])
@@ -3319,7 +3324,7 @@ class TestForumThreadCreateForPage:
         assert create_call_body["page_id"] == 999
 
     def test_returns_none_when_thread_id_missing(self, mock_site_no_http: Site) -> None:
-        """レスポンススキーマが未確認のため、threadIdが無ければNoneを返す（推測しない）"""
+        """thread_idが無ければNoneを返す（推測しない）"""
         mock_site_no_http.client.login_check = MagicMock()
         create_response = MagicMock()
         create_response.json.return_value = {"status": "ok"}

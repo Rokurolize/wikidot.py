@@ -308,7 +308,7 @@ class TestAccountProfile:
         assert result["im48"] == "u48"
 
     def test_save_profile_visibility_passes_raw_fields(self, mock_client):
-        """未実測フォームは生dictをそのまま送る"""
+        """Pro限定フォームの生dictをそのまま送る（フィールド名は未実測のまま）"""
         profile = AccountProfile(mock_client)
         profile.save_profile_visibility({"some_field": "value"})
 

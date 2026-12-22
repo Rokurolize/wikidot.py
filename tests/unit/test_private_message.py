@@ -2054,38 +2054,55 @@ class TestInvitationsApplicationsContacts:
 
     def test_get_invitations_html(self, mock_client):
         mock_response = MagicMock()
-        mock_response.json.return_value = {"body": "<div>invitations</div>"}
+        mock_response.json.return_value = {
+            "body": """
+            <table id="messages-list">
+                <tr class="message" data-href="#/invitations/105964">
+                    <td><span class="from">scpaiueouiuiuiui</span></td>
+                    <td><span class="preview"><span class="subject">https://sandbox-for-codex.wikidot.com</span> — hi</span></td>
+                    <td><span class="date"><span class="odate time_1797903276">22 Dec 2026 01:34</span></span></td>
+                </tr>
+            </table>
+            """
+        }
         mock_client.amc_client.request.return_value = [mock_response]
 
         result = get_invitations_html(mock_client)
 
         call_args = mock_client.amc_client.request.call_args[0][0][0]
         assert call_args["moduleName"] == "dashboard/messages/DMInvitationsModule"
-        assert result == "<div>invitations</div>"
+        assert call_args["page"] == 1
+        assert 'data-href="#/invitations/105964"' in result
 
     def test_get_invitation_detail_html(self, mock_client):
         mock_response = MagicMock()
-        mock_response.json.return_value = {"body": "<div>detail</div>"}
+        mock_response.json.return_value = {
+            "body": '<div class="pmessage"><a onclick="WIKIDOT.modules.DMViewInvitationModule.accept(105964)">Accept</a></div>'
+        }
         mock_client.amc_client.request.return_value = [mock_response]
 
-        get_invitation_detail_html(mock_client, 9)
+        result = get_invitation_detail_html(mock_client, 9)
 
         call_args = mock_client.amc_client.request.call_args[0][0][0]
         assert call_args["moduleName"] == "dashboard/messages/DMViewInvitationModule"
         assert call_args["item"] == 9
+        assert "accept(105964)" in result
 
     def test_get_applications_parses_rows(self, mock_client):
-        """DMApplicationsModuleの行マークアップ（2026-07-29実測）に基づくfixture"""
+        """DMApplicationsModuleの行マークアップ（live 2026-12-22実測）に基づくfixture"""
         mock_response = MagicMock()
         mock_response.json.return_value = {
             "body": """
-            <table>
-            <tr class="message" data-href="#/applications/463303">
+            <table id="messages-list">
+            <tr class="message" data-href="#/applications/650237">
                 <td>
-                    <span class="from">Foo Site</span>
-                    <span class="subject">Membership application</span>
-                    <span class="preview">Please let me join!</span>
-                    <span class="date"><span class="odate time_1700000000">01 Jan 2024</span></span>
+                    <span class="from">pending</span>
+                </td>
+                <td>
+                    <span class="preview"><span class="subject">https://sandbox-for-codex.wikidot.com</span> — wikidotpy wire verify join application</span>
+                </td>
+                <td>
+                    <span class="date"><span class="odate time_1797903990">22 Dec 2026 01:46</span></span>
                 </td>
             </tr>
             </table>
@@ -2100,11 +2117,11 @@ class TestInvitationsApplicationsContacts:
         assert len(result) == 1
         application = result[0]
         assert isinstance(application, SiteJoinApplication)
-        assert application.item_id == 463303
-        assert application.from_site == "Foo Site"
-        assert application.subject == "Membership application"
-        assert application.preview == "Please let me join!"
-        assert application.submitted_at == datetime.fromtimestamp(1700000000, tz=timezone.utc).replace(tzinfo=None)
+        assert application.item_id == 650237
+        assert application.from_site == "pending"
+        assert application.subject == "https://sandbox-for-codex.wikidot.com"
+        assert application.preview == "https://sandbox-for-codex.wikidot.com — wikidotpy wire verify join application"
+        assert application.submitted_at == datetime.fromtimestamp(1797903990, tz=timezone.utc).replace(tzinfo=None)
 
     def test_get_applications_skips_rows_without_from(self, mock_client):
         mock_response = MagicMock()
@@ -2183,9 +2200,9 @@ class TestInvitationsApplicationsContacts:
         application = SiteJoinApplication(
             client=mock_client,
             item_id=463303,
-            from_site="Foo Site",
-            subject="Membership application",
-            preview="Please let me join!",
+            from_site="pending",
+            subject="https://sandbox-for-codex.wikidot.com",
+            preview="https://sandbox-for-codex.wikidot.com — Please let me join!",
             submitted_at=datetime.fromtimestamp(1700000000),
         )
 
@@ -2209,6 +2226,54 @@ class TestInvitationsApplicationsContacts:
         assert str(application) == (
             "SiteJoinApplication(item_id=463303, from_site=Foo Site, subject=Membership application)"
         )
+
+    def test_site_join_application_fetch_site_id(self, mock_client):
+        """live 2026-12-22 detail HTML carries site ID in replyMessage(<id>)"""
+        mock_response = MagicMock()
+        mock_response.json.return_value = {
+            "body": """
+            <div class="pmessage">
+                <div class="header"><dl>
+                    <dt>You are applying to</dt>
+                    <dd><a target="_blank" href="https://sandbox-for-codex.wikidot.com">Sandbox For Codex</a></dd>
+                </dl></div>
+                <div class="body">
+                    <div class="message-actions text-center">
+                        <a href="javascript:;" class="awesome btn"
+                           onclick="WIKIDOT.modules.DMViewMessageModule.replyMessage(5301522)">
+                            <i class="icon-trash"></i> Delete</a>
+                    </div>
+                </div>
+            </div>
+            """
+        }
+        mock_client.amc_client.request.return_value = [mock_response]
+        application = SiteJoinApplication(
+            client=mock_client,
+            item_id=650237,
+            from_site="pending",
+            subject="https://sandbox-for-codex.wikidot.com",
+            preview="https://sandbox-for-codex.wikidot.com — hi",
+            submitted_at=datetime.fromtimestamp(1700000000),
+        )
+
+        assert application.fetch_site_id() == 5301522
+
+    def test_site_join_application_fetch_site_id_missing(self, mock_client):
+        mock_response = MagicMock()
+        mock_response.json.return_value = {"body": "<div>no site id</div>"}
+        mock_client.amc_client.request.return_value = [mock_response]
+        application = SiteJoinApplication(
+            client=mock_client,
+            item_id=650237,
+            from_site="pending",
+            subject="https://sandbox-for-codex.wikidot.com",
+            preview="",
+            submitted_at=datetime.fromtimestamp(1700000000),
+        )
+
+        with pytest.raises(NoElementException):
+            application.fetch_site_id()
 
     def test_get_application_detail_html(self, mock_client):
         mock_response = MagicMock()

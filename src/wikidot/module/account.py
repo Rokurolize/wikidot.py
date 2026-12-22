@@ -374,9 +374,11 @@ class AccountSettings:
     # These mirror the tabs of the /account/settings dashboard and exist for
     # completeness with the module catalog; most of their state is more
     # conveniently read/written through the action methods above. They
-    # return the raw rendered HTML body rather than a parsed structure,
-    # since only the request/response envelope (not per-tab markup) was
-    # measured during the investigation.
+    # return the raw rendered HTML body rather than a parsed structure.
+    # Per-tab body markup was verified live on 2026-12-22 with sandbox
+    # accounts A-C: every tab rendered a body except DSMessagesModule
+    # (status ok, no body) and DSVisibilityModule (no_permission for free
+    # accounts).
     # ------------------------------------------------------------------
 
     def _fetch(self, module_name: str) -> str:
@@ -449,9 +451,11 @@ class AccountSettings:
         """
         Fetch the raw HTML of dashboard/settings/DSVisibilityModule (`#/visibility`)
 
-        Unmeasured: in the investigation this module returned status
-        "no_permission" for a non-Pro account, so its availability on
-        free accounts is unconfirmed.
+        Verified live 2026-12-22 on sandbox accounts A-C (all non-Pro):
+        Wikidot returns status "no_permission", which surfaces as
+        `ForbiddenException`. No Pro account is available to capture the
+        Pro-only visibility form markup; free accounts cannot render this
+        module.
         """
         return self._fetch("dashboard/settings/DSVisibilityModule")
 
@@ -647,11 +651,15 @@ class AccountProfile:
         """
         Save profile visibility settings (form(ap-provilev-form))
 
-        Unmeasured: `dashboard/settings/DSVisibilityModule` returned
-        status "no_permission" for a non-Pro account during the
-        investigation, so the field names of ap-provilev-form (note: "provilev"
-        is the site's own typo, not corrected here) could not be captured.
-        Pass the exact field names/values as sent by the real form.
+        Field names of `ap-provilev-form` remain unmeasured: live
+        2026-12-22, all sandbox accounts A-C are non-Pro and
+        `dashboard/settings/DSVisibilityModule` returns status
+        "no_permission" (surfaced as `ForbiddenException`), so the form
+        never renders. Probing `DashboardProfileAction/saveProfileVisibility`
+        on a free account with empty or unknown fields returned status "ok"
+        without revealing any field names; a Pro account is needed to
+        capture the real form fields. Pass the exact field names/values as
+        sent by the real form.
 
         Parameters
         ----------
@@ -663,7 +671,7 @@ class AccountProfile:
         LoginRequiredException
             If not logged in
         ForbiddenException
-            If the account has no permission (observed on non-Pro accounts)
+            If Wikidot returns no_permission for the action
         """
         self._request("saveProfileVisibility", **raw_fields)
 

@@ -7,9 +7,9 @@ but distinct format, and rating configuration as a 3- or 4-character code
 (e.g. ``drvM``, or ``mvM`` when enabled/disabled follows the site default). These are typed here instead of being passed around as raw
 strings so callers get validation and IDE support; see 30_plan.md D4 for the
 design rationale (in particular: unknown symbols are preserved through a
-decode/encode round trip rather than dropped, since at least one forum
-permission symbol ("s") is defined in Wikidot's client JS but has an
-unconfirmed purpose).
+decode/encode round trip rather than dropped, since the forum permission
+symbol "s" appears in live Wikidot permission strings and client JS but has
+no rendered UI control and an unconfirmed purpose; see ForumPermissions).
 """
 
 from collections.abc import Iterable
@@ -143,10 +143,13 @@ class PagePermissions:
 
         Wikidot's Manage Site UI enforces this relationship client-side
         (granting anonymous access implies registered and member access,
-        and so on), but it is unconfirmed whether the server enforces it
-        too. This library does not auto-correct the containment (doing so
-        could silently grant permissions the caller did not ask for); call
-        this explicitly if you want to check before saving.
+        and so on). The server does not enforce it: verified live
+        2026-12-22 on sandbox-for-codex2 with `ManageSiteAction/savePermissions`,
+        invalid strings such as `e:a`, `e:r`, `e:m`, and `c:a` were accepted
+        and stored verbatim in the category's `permissions` field. This
+        library does not auto-correct the containment (doing so could
+        silently grant permissions the caller did not ask for); call this
+        explicitly if you want to check before saving.
 
         Returns
         -------
@@ -167,10 +170,15 @@ class PagePermissions:
 
 # Forum permission row order per 40_admin-managesite.md ("t"=Create new
 # threads / "p"=Add new posts / "e"=Edit posts). The "s" symbol is defined
-# in Wikidot's client JS (vars.permissions) but not rendered in the
-# permission table on any site checked during the survey, so its meaning
-# is unconfirmed; it round-trips through `_unknown` like any other
-# unrecognized segment instead of being modeled as a known field.
+# in Wikidot's client JS (vars.permissions = ["t","p","e","s"]) and appears
+# live (2026-12-22) in `ManageSiteForumPermissionsModule` default/category
+# permission strings (e.g. "t:rm;p:rm;e:o;s:", "t:;p:;e:;s:"); the server
+# accepts and stores values for it (saving "t:rm;p:rm;e:o;s:rm" round-tripped
+# live), but the live permission table renders no `s` row, so it has no
+# exposed control and its purpose remains unconfirmed (an old Wikidot
+# template comments the row out as "split threads"). It round-trips through
+# `_unknown` like any other unrecognized segment instead of being modeled as
+# a known field.
 _FORUM_PERM_ORDER: tuple[str, ...] = ("t", "p", "e")
 _FORUM_PERM_FIELD: dict[str, str] = {
     "t": "create_threads",
@@ -196,7 +204,8 @@ class ForumPermissions:
     add_posts: frozenset[Actor] = frozenset()
     edit_posts: frozenset[Actor] = frozenset()
     #: Raw "letter:users" segments this library did not recognize (e.g. the
-    #: unconfirmed "s" symbol), preserved verbatim
+    #: `s` symbol accepted by live Wikidot but not rendered in its permission
+    #: table), preserved verbatim
     _unknown: tuple[str, ...] = field(default_factory=tuple)
 
     def encode(self) -> str:

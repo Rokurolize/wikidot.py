@@ -49,12 +49,14 @@ class DashboardSite:
     represents a site's own state independent of any particular account.
 
     Row markup was measured 2026-07-29 (see `70_account.md` "一覧モジュールの
-    行マークアップ"): each row is `div.site`, with `div.name > a` (title),
-    `div.url` (site URL), and a `div.data` block holding `span.activity`,
-    `span.site-id`, `span.unix-name`, `span.tagline`, `span.deleted`,
-    `span.occupation`. The measurement captured the DOM skeleton but not the
-    exact value encoding of every field, so `activity` and `role` are kept as
-    the raw observed text rather than a guessed enum/unit.
+    行マークアップ") and re-verified live 2026-12-22 on
+    sandbox-for-codex.wikidot.com / sandbox-for-codex2: each row is
+    `div.site` (or `div.site.site-del` for deleted), with `div.name > a`
+    (title), `div.url` (site URL), and a `div.data` block holding
+    `span.activity`, `span.site-id`, `span.unix-name`, `span.tagline`,
+    `span.deleted` (always present, text `"true"`/`"false"`),
+    `span.occupation`. Live `occupation` values are `master_admin`, `admin`,
+    `moderator`, and `member`; `span.activity` is a numeric text sort key.
 
     Attributes
     ----------
@@ -71,15 +73,17 @@ class DashboardSite:
     tagline : str
         Site tagline/subtitle (span.tagline)
     activity : str
-        Raw text of span.activity. Exact meaning/unit was not confirmed during
-        the investigation
+        Raw numeric text of span.activity, used by Wikidot's dashboard JS to
+        sort sites numerically by "Most active". Live capture 2026-12-22:
+        values were `0` on a fresh site and `41077` on sandbox-for-codex;
+        creating/editing a page on the fresh site did not change it
+        immediately, and the wire does not expose its unit/source
     role : str
-        Raw text of span.occupation. Observed values are expected to align
-        with the hash-tab identifiers used elsewhere on this page
-        ("master_admin" / "admin" / "moderator" / "member"), but this
-        correspondence was not independently confirmed
+        Raw text of span.occupation. Verified live 2026-12-22: observed
+        values are `master_admin`, `admin`, `moderator`, and `member`
     deleted : bool
-        Whether span.deleted is present in this row's div.data block
+        Whether span.deleted's text is `"true"` (live rows include the span
+        with `"true"` or `"false"`; presence alone is not the flag)
     """
 
     client: "Client"
@@ -156,7 +160,12 @@ class DashboardSite:
         """
         Set this site's file storage limit
 
-        Unmeasured: see DashboardSites.set_storage_limit for details.
+        Verified live 2026-12-22: no Pro site is available; the
+        `limit-site-<siteId>` form is not rendered by DSListModule for free
+        sites and `DashboardSitesAction/setStorageLimit` responds
+        `not_ok` ("This option is for at least Pro Lite accounts. Please
+        consider upgrading."). See `DashboardSites.set_storage_limit` for
+        the unmeasured-field caveat.
 
         Parameters
         ----------
@@ -167,6 +176,8 @@ class DashboardSite:
         ------
         LoginRequiredException
             If not logged in
+        WikidotStatusCodeException
+            When Wikidot rejects the request (e.g. Pro-only on free sites)
         """
         DashboardSites.set_storage_limit(self.client, self.site_id, raw_fields)
 
@@ -203,6 +214,7 @@ class DashboardSite:
         if not site_id_text.isdigit():
             return None
 
+        deleted_text = deleted_elem.get_text().strip().lower() if deleted_elem else ""
         return DashboardSite(
             client=client,
             site_id=int(site_id_text),
@@ -212,7 +224,7 @@ class DashboardSite:
             tagline=tagline_elem.get_text().strip() if tagline_elem else "",
             activity=activity_elem.get_text().strip() if activity_elem else "",
             role=role_elem.get_text().strip() if role_elem else "",
-            deleted=deleted_elem is not None,
+            deleted=deleted_text == "true",
         )
 
     @staticmethod
@@ -562,10 +574,14 @@ class DashboardSites:
         """
         Set a site's file storage limit (form(limit-site-<siteId>))
 
-        Unmeasured: dashboard/sites/DSListModule did not render this form
-        for the investigation account (no Pro site available), so the field
-        names of limit-site-<siteId> could not be captured. Pass the exact
-        field names/values as sent by the real form.
+        The field names of `limit-site-<siteId>` remain unmeasured: all
+        sandbox accounts/sites are non-Pro, `dashboard/sites/DSListModule`
+        renders no such form for any free site (live capture 2026-12-22,
+        accounts A-C and run-owned sandbox-for-codex2), and calling
+        `DashboardSitesAction/setStorageLimit` without them returns status
+        `not_ok` with message "This option is for at least Pro Lite accounts.
+        Please consider upgrading." Pass exact field names/values from a Pro
+        site's form.
 
         Parameters
         ----------
@@ -580,6 +596,8 @@ class DashboardSites:
         ------
         LoginRequiredException
             If not logged in
+        WikidotStatusCodeException
+            When Wikidot rejects the request (e.g. Pro-only on free sites)
         """
         client.amc_client.request(
             [

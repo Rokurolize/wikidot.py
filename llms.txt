@@ -731,7 +731,7 @@ Attached file information.
 |--------|-------------|-------------|
 | `PageFileCollection.check_exists(page, filename)` | `bool` | Check whether a file with that name exists on the page |
 | `PageFileCollection.get_upload_form(page)` | `str` | Rendered file upload form (raw HTML; the actual upload is a separate multipart endpoint) |
-| `PageFileCollection.get_manager(page)` | `str` | Rendered site-wide file manager view scoped to a page (raw HTML) |
+| `PageFileCollection.get_manager(page)` | `str` | Rendered site-wide file manager summary (raw HTML: storage statistics box; `pageId` is sent like Wikidot's UI but the live module ignores it) |
 | `PageFileCollection.upload(page, filename, content, *, multikey=None)` | `dict[str, str]` | Upload a file (multipart, verified live). Returns parsed `status`/`message`/`filename` on success; raises `ForbiddenException` / `WikidotStatusCodeException` / `ResponseDataException` on server or malformed-response failures. `multikey` groups multiple uploads for `multi_upload_complete()` |
 | `PageFileCollection.multi_upload_complete(page, multikey, filenames)` | `None` | Notify Wikidot that a batch of multipart uploads has finished (login required) |
 
@@ -1336,8 +1336,8 @@ Site-admin operations distinct from the public-facing `site.members` /
 |--------|-------------|-------------|
 | `remove(user, *, ban=False)` | `None` | Remove a member. `ban=True` removes **and** blocks in one call — Wikidot's "remove and ban" combined flow |
 | `change_master(user)` | `None` | Transfer master-admin ownership. Destructive from the caller's side — the caller loses master status |
-| `get_moderator_permissions_form(moderator_id)` | `dict[str, Any]` | `{"body": <raw HTML>}` — **未実測** field names, inspect and pass to `save_moderator_permissions` |
-| `save_moderator_permissions(**fields)` | `None` | Save raw fields verbatim (unvalidated, unlike the typed `site.settings.*` methods) |
+| `get_moderator_permissions_form(moderator_id)` | `dict[str, Any]` | `{"body": <raw HTML>}` — accepts user ID (resolves to Wikidot's internal moderator record ID) or record ID. Live form fields: hidden `moderatorId`, checkboxes `pages` and server-side `forum` (live template names both inputs `pages`) |
+| `save_moderator_permissions(**fields)` | `None` | Save raw fields verbatim (e.g. `moderatorId=31193, pages="on", forum="on"`; verified live: server reads `pages` and `forum` separately) |
 
 ### Invitations
 
@@ -1391,8 +1391,9 @@ for blocked in site.member.get_blocked_users():
 ## Site Tools
 
 Site-wide tooling views. Access through `site.tools`
-(`SiteToolsAccessor`). Most methods return raw rendered HTML (markup was
-not captured during wire-format research) rather than a parsed structure.
+(`SiteToolsAccessor`). Most methods return raw rendered HTML rather than
+a parsed structure; request shapes, params, and rendered markup were
+verified live against sandbox Wikidot on 2026-12-22.
 
 | Method | Return Type | Description |
 |--------|-------------|-------------|
@@ -1477,7 +1478,7 @@ Private message operations (login required).
 | `client.private_message.check_can_send(user)` | `None` | Raises `ForbiddenException` if sending to `user` is not allowed |
 | `client.private_message.preview(subject, body, recipient=None)` | `str` | Render a preview without sending |
 | `client.private_message.fetch_reply_form_html(reply_message_id)` | `str` | Pre-filled "new message" form HTML for a reply |
-| `client.private_message.get_invitations_html(page=1)` / `get_invitation_detail_html(item)` | `str` | Pending site invitations (raw HTML) |
+| `client.private_message.get_invitations_html(page=1)` / `get_invitation_detail_html(item)` | `str` | Pending site invitations (raw HTML; markup verified live 2026-12-22: `tr.message[data-href="#/invitations/<id>"]`, detail `.pmessage` with accept/throwAway links) |
 | `client.private_message.get_applications()` | `list[SiteJoinApplication]` | The account's own pending outgoing site-join applications |
 | `client.private_message.get_application_detail_html(item)` | `str` | Detail HTML of a single application |
 | `client.private_message.get_contacts()` | `list[Contact]` | Contact list |
@@ -1509,10 +1510,12 @@ for failure in inbox.failures:
 `SiteJoinApplication` (`item_id`, `from_site`, `subject`, `preview`,
 `submitted_at`) is the account's own outgoing application to a site;
 distinct from `SiteApplication` (a site admin's view of *incoming*
-applications). It has no `site_id`, so withdrawing one goes through
-`client.site.remove_application(site_id)` with a `site_id` obtained
-elsewhere, not through this object. `fetch_detail_html()` fetches its own
-detail HTML.
+applications). Live 2026-12-22: `span.from` holds the status (`"pending"`),
+`span.subject` holds the target site URL, and `preview` is
+`"<subject> — <application text>"`. `fetch_detail_html()` fetches the
+detail HTML and `fetch_site_id()` extracts the target site ID from its
+`DMViewMessageModule.replyMessage(<site_id>)` action; withdrawing one goes
+through `client.site.remove_application(site_id)`.
 
 `Contact` (`user`) wraps one contact-list entry; `contact.remove()` removes
 it.
@@ -1581,7 +1584,7 @@ methods raise `FormErrorsException` on validation failure.
 | `save_about(real_name="", gender=None, birthday_day="", birthday_month="", birthday_year="", about="", website="", im_aim="", im_gadu_gadu="", im_google_talk="", im_icq="", im_jabber="", im_msn="", im_yahoo="", location="")` | `None` | Save the "about" bio section. `about` is capped at 200 chars server-side |
 | `save_forum_signature(source)` | `None` | Save forum post signature (capped at 400 chars server-side) |
 | `preview_forum_signature(source)` | `str` | Render a signature preview without saving |
-| `save_profile_visibility(raw_fields)` | `None` | **Unmeasured** field names (observed "no_permission" on non-Pro accounts) — pass exact form fields |
+| `save_profile_visibility(raw_fields)` | `None` | Field names of Pro-only `ap-provilev-form` remain unmeasured (all sandbox accounts non-Pro; module returns no_permission) — pass exact form fields |
 | `delete_avatar()` / `upload_avatar_from_uri(uri)` | `None` / `dict[str, Any]` | Manage avatar |
 
 ### AccountRecentActivity (`client.account.recent`)
@@ -1632,7 +1635,7 @@ represents a site's own state independent of any account. Access through
 | `client.site.remove_application(site_id)` | `None` | Withdraw a pending membership application the account submitted |
 | `client.site.restore_site(site_id, confirm_site_name)` | `None` | Restore a deleted site the account administers (typed-name confirmation) |
 | `client.site.resign_as_admin(site_id)` / `resign_as_moderator(site_id)` / `sign_off_as_member(site_id)` | `None` | Give up a role on a site |
-| `client.site.set_site_storage_limit(site_id, raw_fields)` | `None` | **Unmeasured** field names — pass exact form fields |
+| `client.site.set_site_storage_limit(site_id, raw_fields)` | `None` | Pro-only `limit-site-<siteId>` field names remain unmeasured (no Pro site available; free sites return `not_ok` "for at least Pro Lite accounts") — pass exact form fields |
 
 `DashboardSite` (one row of the account's site listing: `site_id`, `title`,
 `url`, `unix_name`, `tagline`, `activity`, `role`, `deleted`) also exposes

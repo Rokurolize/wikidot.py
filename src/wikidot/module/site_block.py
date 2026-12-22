@@ -34,14 +34,16 @@ class UserBlock:
     """
     A single blocked-user entry
 
-    **Row markup is not directly measured** (no admin-panel HTML sample was
-    captured for this module; only the client-side JS handlers were). Row
-    parsing reuses the `span.printuser` convention validated elsewhere in
-    this codebase (e.g. `SiteMember._parse`, `ForumPostRevision`), since
-    `managesite_blocks_ManageSiteUserBlocksModule.js` confirms each row's
-    "unblock" control passes the user ID via `deleteBlock(event, userId, ...)`
-    -- the same onclick-argument shape as other admin listings in this
-    project. Verify against a live site before relying on `reason` parsing.
+    Row markup verified live 2026-12-22 on sandbox-for-codex.wikidot.com
+    (account A blocked non-member account B, reason "wikidotpy wire verify
+    temp user block"): each data row under
+    `managesite/blocks/ManageSiteUserBlocksModule` is a 4-`td` row:
+    `span.printuser` (user), `span.odate` (date, in a `td.hidden-phone`),
+    the reason text, and an action cell with the `deleteBlock(event,
+    <userId>, '<name>')` link. The empty table has a header `tr` (th-only)
+    and a colspan-4 "no blocked users" row, both skipped by `_parse_all`.
+    The block request itself (`blockUser`) rejects current site members
+    with status `user_member`; blocking a non-member succeeded live.
 
     Attributes
     ----------
@@ -50,7 +52,7 @@ class UserBlock:
     user : AbstractUser
         The blocked user
     reason : str
-        Block reason, as rendered (best-effort; row markup unverified)
+        Block reason (3rd `td` of the live row)
     """
 
     site: "Site"
@@ -70,7 +72,12 @@ class UserBlock:
             user = user_parser(site.client, user_elem)
 
             cells = row.select("td")
-            reason = cells[-1].get_text(strip=True) if cells else ""
+            if not cells:
+                continue
+            # Live rows: [user, date, reason, action]; fall back to the
+            # last cell for older/simpler 2-cell shapes.
+            reason_cell = cells[2] if len(cells) >= 3 else cells[-1]
+            reason = reason_cell.get_text(" ", strip=True)
 
             blocks.append(UserBlock(site, user, reason))
 
@@ -82,12 +89,16 @@ class IpBlock:
     """
     A single blocked-IP entry
 
-    **Row markup is not directly measured** (same caveat as `UserBlock`).
-    `block_id` is extracted from the `deleteBlock(event, blockId, ...)`
-    onclick handler (`managesite_blocks_ManageSiteIpBlocksModule.js`
-    confirms this argument is a block ID, not the IP itself -- asymmetric
-    with `UserBlock`, whose equivalent argument is a user ID; see
-    site_member_admin.py's `unblock_user`/`unblock_ip` docstrings).
+    Row markup verified live 2026-12-22 on sandbox-for-codex.wikidot.com
+    (account A blocked IP 203.0.113.77, reason "wikidotpy wire verify temp
+    ip block"): each data row under
+    `managesite/blocks/ManageSiteIpBlocksModule` is a 4-`td` row: IP text,
+    `span.odate` (date), reason text, and an action cell with the
+    `deleteBlock(event, <blockId>, '<ip>')` link. `block_id` is the first
+    numeric argument of that onclick handler (confirmed live as a block ID,
+    not the IP itself -- asymmetric with `UserBlock`, whose equivalent
+    argument is a user ID; see site_member_admin.py's
+    `unblock_user`/`unblock_ip` docstrings).
 
     Attributes
     ----------
@@ -96,10 +107,9 @@ class IpBlock:
     block_id : int
         Block ID (required by `unblock_ip`)
     ip : str
-        Blocked IP address/range, as rendered (best-effort; row markup
-        unverified)
+        Blocked IP address/range (1st `td` of the live row)
     reason : str
-        Block reason, as rendered (best-effort; row markup unverified)
+        Block reason (3rd `td` of the live row)
     """
 
     site: "Site"
@@ -126,7 +136,10 @@ class IpBlock:
             if not cells:
                 continue
             ip = cells[0].get_text(strip=True)
-            reason = cells[-1].get_text(strip=True) if len(cells) > 1 else ""
+            # Live rows: [ip, date, reason, action]; fall back to the last
+            # cell for simpler shapes.
+            reason_cell = cells[2] if len(cells) >= 3 else cells[-1]
+            reason = reason_cell.get_text(" ", strip=True)
 
             blocks.append(IpBlock(site, block_id, ip, reason))
 
