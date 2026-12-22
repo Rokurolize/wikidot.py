@@ -1,12 +1,25 @@
+codecov:
+  require_ci_to_pass: true
+
 coverage:
+  precision: 2
+  round: down
   status:
-    patch: false
     project:
       default:
+        target: auto
         informational: true
+    patch:
+      default:
+        target: 100%
+        informational: false
+        only_pulls: true
+        flags:
+          - unit
 
 comment:
   layout: "reach, diff, flags, files"
+  require_changes: true
   show_carryforward_flags: true
 
 ignore:
