@@ -2228,7 +2228,7 @@ class TestInvitationsApplicationsContacts:
         )
 
     def test_site_join_application_fetch_site_id(self, mock_client):
-        """live 2026-12-22 detail HTML carries site ID in replyMessage(<id>)"""
+        """live 2026-12-22 detail HTML carries site ID in Delete action's onclick"""
         mock_response = MagicMock()
         mock_response.json.return_value = {
             "body": """
@@ -2238,10 +2238,19 @@ class TestInvitationsApplicationsContacts:
                     <dd><a target="_blank" href="https://sandbox-for-codex.wikidot.com">Sandbox For Codex</a></dd>
                 </dl></div>
                 <div class="body">
+                    <dl class="list-inline">
+                        <dt>Body:</dt>
+                        <dd>I'm debugging DMViewMessageModule.replyMessage(12)</dd>
+                    </dl>
                     <div class="message-actions text-center">
-                        <a href="javascript:;" class="awesome btn"
-                           onclick="WIKIDOT.modules.DMViewMessageModule.replyMessage(5301522)">
-                            <i class="icon-trash"></i> Delete</a>
+                        <div class="btn-group">
+                            <a href="javascript:;" class="awesome btn"
+                               onclick="WIKIDOT.modules.DMViewMessageModule.somethingElse(99)">
+                                Help</a>
+                            <a href="javascript:;" class="awesome btn"
+                               onclick="WIKIDOT.modules.DMViewMessageModule.replyMessage(5301522)">
+                                <i class="icon-trash"></i> Delete</a>
+                        </div>
                     </div>
                 </div>
             </div>
@@ -2261,7 +2270,32 @@ class TestInvitationsApplicationsContacts:
 
     def test_site_join_application_fetch_site_id_missing(self, mock_client):
         mock_response = MagicMock()
-        mock_response.json.return_value = {"body": "<div>no site id</div>"}
+        mock_response.json.return_value = {
+            "body": "<div class='pmessage'><div class='body'>DMViewMessageModule.replyMessage(12)</div></div>"
+        }
+        mock_client.amc_client.request.return_value = [mock_response]
+        application = SiteJoinApplication(
+            client=mock_client,
+            item_id=650237,
+            from_site="pending",
+            subject="https://sandbox-for-codex.wikidot.com",
+            preview="",
+            submitted_at=datetime.fromtimestamp(1700000000),
+        )
+
+        with pytest.raises(NoElementException):
+            application.fetch_site_id()
+
+    def test_site_join_application_fetch_site_id_ambiguous(self, mock_client):
+        mock_response = MagicMock()
+        mock_response.json.return_value = {
+            "body": """
+            <div class="pmessage"><div class="body"><div class="message-actions">
+                <a href="javascript:;" onclick="WIKIDOT.modules.DMViewMessageModule.replyMessage(12)">Delete</a>
+                <a href="javascript:;" onclick="WIKIDOT.modules.DMViewMessageModule.replyMessage(34)">Delete</a>
+            </div></div></div>
+            """
+        }
         mock_client.amc_client.request.return_value = [mock_response]
         application = SiteJoinApplication(
             client=mock_client,

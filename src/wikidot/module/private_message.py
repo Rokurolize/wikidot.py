@@ -1490,8 +1490,11 @@ class SiteJoinApplication:
         Fetch and extract the target site ID from this application's detail HTML
 
         Verified against live Wikidot (sandbox-for-codex.wikidot.com) on
-        2026-12-22: `DMViewApplicationModule`'s message-actions link carries
-        the target site ID in `DMViewMessageModule.replyMessage(<site_id>)`.
+        2026-12-22: `DMViewApplicationModule`'s Delete action link inside
+        `.message-actions` carries the target site ID in
+        `DMViewMessageModule.replyMessage(<site_id>)`. Only the action link's
+        `onclick` is parsed (not the applicant's message body), and the
+        action must be unambiguous.
 
         Returns
         -------
@@ -1503,15 +1506,24 @@ class SiteJoinApplication:
         LoginRequiredException
             If not logged in
         NoElementException
-            If the detail HTML has no recognizable site ID
+            If the detail HTML has no single recognizable Delete action site ID
         """
         detail_html = self.fetch_detail_html()
-        match = re.search(r"DMViewMessageModule\.replyMessage\((\d+)\)", detail_html)
-        if match is None:
-            raise exceptions.NoElementException(
-                f"Site ID is not found in application detail HTML for item: {self.item_id}"
+        soup = BeautifulSoup(detail_html, "lxml")
+        matches: list[int] = []
+        for link in soup.select("div.message-actions a[onclick]"):
+            onclick = str(link.get("onclick", ""))
+            match = re.fullmatch(
+                r"\s*WIKIDOT\.modules\.DMViewMessageModule\.replyMessage\((\d+)\)\s*",
+                onclick,
             )
-        return int(match.group(1))
+            if match is not None:
+                matches.append(int(match.group(1)))
+        if len(matches) != 1:
+            raise exceptions.NoElementException(
+                f"Site ID is not uniquely found in application detail action HTML for item: {self.item_id}"
+            )
+        return matches[0]
 
     @staticmethod
     def _parse_row(client: "Client", row: Tag) -> "SiteJoinApplication | None":
