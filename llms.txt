@@ -3,7 +3,7 @@
 > A Python library for interacting with Wikidot sites (SCP Foundation, etc.)
 
 - Version: 4.5.0
-- Python: 3.10+
+- Python: 3.11.5+
 - Dependencies: httpx, beautifulsoup4, lxml
 - License: MIT
 - Documentation: https://ukwhatn.github.io/wikidot.py/

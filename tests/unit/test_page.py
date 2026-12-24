@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any, cast
 from unittest.mock import MagicMock, patch
 
@@ -38,7 +38,7 @@ def _cached_page_revision(page: Page, comment: str = "cached revision") -> PageR
         id=100,
         rev_no=1,
         created_by=_page_user(page),
-        created_at=datetime(2023, 1, 1, tzinfo=timezone.utc),
+        created_at=datetime(2023, 1, 1, tzinfo=UTC),
         comment=comment,
     )
 
@@ -2332,7 +2332,7 @@ class TestPageCollectionAcquire:
         assert first_revision.id == 1000003
         assert first_revision.rev_no == 3
         assert first_revision.created_by.name == "test-user"
-        assert first_revision.created_at == datetime.fromtimestamp(1700002000, timezone.utc).replace(tzinfo=None)
+        assert first_revision.created_at == datetime.fromtimestamp(1700002000, UTC).replace(tzinfo=None)
         assert first_revision.comment == "Renamed page"
 
     def test_acquire_revisions_preserves_comment_text_spacing(
@@ -2390,7 +2390,7 @@ class TestPageCollectionAcquire:
         mock_site_no_http.amc_request_with_retry = MagicMock(return_value=(response,))
 
         parsed_user = _page_user(mock_page_with_id)
-        parsed_at = datetime(2023, 11, 14, tzinfo=timezone.utc)
+        parsed_at = datetime(2023, 11, 14, tzinfo=UTC)
         with (
             patch("wikidot.module.page.user_parser", return_value=parsed_user) as mock_user_parser,
             patch("wikidot.module.page.odate_parser", return_value=parsed_at) as mock_odate_parser,
@@ -2418,7 +2418,7 @@ class TestPageCollectionAcquire:
             id=1000001,
             rev_no=1,
             created_by=_page_user(mock_page_with_id, name="cached-user"),
-            created_at=datetime(2023, 1, 1, tzinfo=timezone.utc),
+            created_at=datetime(2023, 1, 1, tzinfo=UTC),
             comment="Cached revision",
         )
         cached_revision._source = PageSource(mock_page_with_id, "cached revision source")
@@ -2450,7 +2450,7 @@ class TestPageCollectionAcquire:
             id=1000001,
             rev_no=1,
             created_by=_page_user(mock_page_with_id, name="cached-user"),
-            created_at=datetime(2023, 1, 1, tzinfo=timezone.utc),
+            created_at=datetime(2023, 1, 1, tzinfo=UTC),
             comment="Cached revision",
         )
         cached_revision._html = "<p>cached revision html</p>"
@@ -3980,7 +3980,7 @@ class TestPageProperties:
                     id=100,
                     rev_no=1,
                     created_by=_page_user(mock_page_with_id),
-                    created_at=datetime(2023, 1, 1, tzinfo=timezone.utc),
+                    created_at=datetime(2023, 1, 1, tzinfo=UTC),
                     comment="",
                 )
             ],
@@ -4210,7 +4210,7 @@ class TestPageWriteMethods:
                     id=1,
                     rev_no=1,
                     created_by=_page_user(mock_page_with_id),
-                    created_at=datetime(2023, 1, 1, tzinfo=timezone.utc),
+                    created_at=datetime(2023, 1, 1, tzinfo=UTC),
                     comment="cached revision",
                 )
             ],
@@ -4272,7 +4272,7 @@ class TestPageWriteMethods:
                     id=1,
                     rev_no=1,
                     created_by=_page_user(mock_page_with_id),
-                    created_at=datetime(2023, 1, 1, tzinfo=timezone.utc),
+                    created_at=datetime(2023, 1, 1, tzinfo=UTC),
                     comment="cached revision",
                 )
             ],
@@ -4407,7 +4407,7 @@ class TestPageWriteMethods:
                     id=1,
                     rev_no=1,
                     created_by=_page_user(mock_page_with_id),
-                    created_at=datetime(2023, 1, 1, tzinfo=timezone.utc),
+                    created_at=datetime(2023, 1, 1, tzinfo=UTC),
                     comment="cached revision",
                 )
             ],
@@ -4477,7 +4477,7 @@ class TestPageWriteMethods:
                     id=1,
                     rev_no=1,
                     created_by=_page_user(mock_page_with_id),
-                    created_at=datetime(2023, 1, 1, tzinfo=timezone.utc),
+                    created_at=datetime(2023, 1, 1, tzinfo=UTC),
                     comment="cached revision",
                 )
             ],
@@ -6150,7 +6150,7 @@ class TestPageWriteMethods:
                     id=1,
                     rev_no=1,
                     created_by=_page_user(mock_page_with_id),
-                    created_at=datetime(2023, 1, 1, tzinfo=timezone.utc),
+                    created_at=datetime(2023, 1, 1, tzinfo=UTC),
                     comment="cached revision",
                 )
             ],
@@ -7671,7 +7671,7 @@ class TestPageEdit:
             id=1,
             rev_no=1,
             created_by=_page_user(mock_page_with_id, name="updated-user"),
-            created_at=datetime(2024, 1, 1, tzinfo=timezone.utc),
+            created_at=datetime(2024, 1, 1, tzinfo=UTC),
             comment="Old revision",
         )
         mock_page_with_id._revisions = PageRevisionCollection(mock_page_with_id, [cached_revision])
@@ -7757,7 +7757,7 @@ class TestPageEdit:
             id=1,
             rev_no=1,
             created_by=_page_user(mock_page_with_id),
-            created_at=datetime(2024, 1, 1, tzinfo=timezone.utc),
+            created_at=datetime(2024, 1, 1, tzinfo=UTC),
             comment="Old revision",
         )
         cached_revisions = PageRevisionCollection(mock_page_with_id, [cached_revision])
@@ -7797,7 +7797,7 @@ class TestPageEdit:
             id=1,
             rev_no=1,
             created_by=_page_user(mock_page_with_id),
-            created_at=datetime(2024, 1, 1, tzinfo=timezone.utc),
+            created_at=datetime(2024, 1, 1, tzinfo=UTC),
             comment="Old revision",
         )
         cached_revisions = PageRevisionCollection(mock_page_with_id, [cached_revision])
@@ -7830,7 +7830,7 @@ class TestPageEdit:
             id=1,
             rev_no=1,
             created_by=_page_user(mock_page_with_id),
-            created_at=datetime(2024, 1, 1, tzinfo=timezone.utc),
+            created_at=datetime(2024, 1, 1, tzinfo=UTC),
             comment="Old revision",
         )
         cached_revisions = PageRevisionCollection(mock_page_with_id, [cached_revision])
@@ -7866,7 +7866,7 @@ class TestPageEdit:
             id=1,
             rev_no=1,
             created_by=_page_user(mock_page_with_id),
-            created_at=datetime(2024, 1, 1, tzinfo=timezone.utc),
+            created_at=datetime(2024, 1, 1, tzinfo=UTC),
             comment="Old revision",
         )
         cached_revisions = PageRevisionCollection(mock_page_with_id, [cached_revision])
@@ -7906,7 +7906,7 @@ class TestPageEdit:
             id=1,
             rev_no=1,
             created_by=_page_user(mock_page_with_id),
-            created_at=datetime(2024, 1, 1, tzinfo=timezone.utc),
+            created_at=datetime(2024, 1, 1, tzinfo=UTC),
             comment="Old revision",
         )
         cached_revisions = PageRevisionCollection(mock_page_with_id, [cached_revision])
@@ -7944,7 +7944,7 @@ class TestPageEdit:
             id=1,
             rev_no=1,
             created_by=_page_user(mock_page_with_id),
-            created_at=datetime(2024, 1, 1, tzinfo=timezone.utc),
+            created_at=datetime(2024, 1, 1, tzinfo=UTC),
             comment="Old revision",
         )
         cached_revisions = PageRevisionCollection(mock_page_with_id, [cached_revision])

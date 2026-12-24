@@ -6,19 +6,13 @@ It enables operations such as sending messages, retrieving inbox/sent box, and v
 """
 
 import re
-import sys
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, Optional, cast
+from typing import TYPE_CHECKING, Any, Optional, Self, cast
 from urllib.parse import urlsplit
 
 from bs4 import BeautifulSoup, ResultSet, Tag
-
-if sys.version_info >= (3, 11):  # pragma: no cover - Python >=3.11 compatibility branch
-    from typing import Self
-else:  # pragma: no cover - Python <3.11 compatibility branch
-    from typing_extensions import Self
 
 from ..common import exceptions
 from ..common.decorators import login_required

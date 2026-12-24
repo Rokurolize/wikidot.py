@@ -1,6 +1,6 @@
 """SiteMemberモジュールのユニットテスト"""
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -55,7 +55,7 @@ class TestSiteMemberDataclass:
         """初期化のテスト"""
         site = _site()
         user = _member_user(client=site.client)
-        joined_at = datetime.now(timezone.utc)
+        joined_at = datetime.now(UTC)
 
         member = SiteMember(site=site, user=user, joined_at=joined_at)
 
@@ -176,14 +176,14 @@ class TestSiteMemberParse:
             patch("wikidot.module.site_member.odate_parser") as mock_odate_parser,
         ):
             mock_user_parser.return_value = mock_user
-            mock_odate_parser.return_value = datetime(2024, 1, 1, tzinfo=timezone.utc)
+            mock_odate_parser.return_value = datetime(2024, 1, 1, tzinfo=UTC)
 
             members = SiteMember._parse(site, html)
 
             assert len(members) == 1
             assert members[0].site == site
             assert members[0].user == mock_user
-            assert members[0].joined_at == datetime(2024, 1, 1, tzinfo=timezone.utc)
+            assert members[0].joined_at == datetime(2024, 1, 1, tzinfo=UTC)
 
     def test_parse_member_without_joined_at(self):
         """joined_atなしのメンバーをパース"""
@@ -241,12 +241,12 @@ class TestSiteMemberParse:
             patch("wikidot.module.site_member.odate_parser") as mock_odate_parser,
         ):
             mock_user_parser.return_value = mock_user
-            mock_odate_parser.return_value = datetime(2024, 1, 1, tzinfo=timezone.utc)
+            mock_odate_parser.return_value = datetime(2024, 1, 1, tzinfo=UTC)
 
             members = SiteMember._parse(site, html)
 
             assert len(members) == 1
-            assert members[0].joined_at == datetime(2024, 1, 1, tzinfo=timezone.utc)
+            assert members[0].joined_at == datetime(2024, 1, 1, tzinfo=UTC)
 
     def test_parse_skips_rows_without_printuser(self):
         """printuserがない行はスキップ"""
@@ -416,7 +416,7 @@ class TestSiteMemberParse:
             "lxml",
         )
         site = _site()
-        real_joined_at = datetime(2024, 1, 1, tzinfo=timezone.utc)
+        real_joined_at = datetime(2024, 1, 1, tzinfo=UTC)
 
         with (
             patch("wikidot.module.site_member.user_parser") as mock_user_parser,

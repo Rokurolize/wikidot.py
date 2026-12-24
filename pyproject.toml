@@ -8,10 +8,9 @@ version = "4.6.2"
 authors = [{ name = "ukwhatn", email = "ukwhatn@gmail.com" }]
 description = "Wikidot Utility Library"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11.5"
 classifiers = [
     "Development Status :: 3 - Alpha",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
@@ -60,7 +59,7 @@ test = [
 "Bug Tracker" = "https://github.com/ukwhatn/wikidot.py/issues"
 
 [tool.ruff]
-target-version = "py310"
+target-version = "py311"
 line-length = 120
 lint.select = [
     "E",      # pycodestyle errors
@@ -91,7 +90,7 @@ line-ending = "auto"
 known-first-party = ["wikidot"]
 
 [tool.mypy]
-python_version = "3.10"
+python_version = "3.11"
 warn_return_any = false
 warn_unused_configs = true
 check_untyped_defs = true
@@ -123,7 +122,7 @@ module = [
 ignore_missing_imports = true
 
 [tool.pyright]
-pythonVersion = "3.10"
+pythonVersion = "3.11"
 typeCheckingMode = "basic"
 reportMissingImports = false
 reportMissingTypeStubs = false

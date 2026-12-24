@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import bs4
 
@@ -37,7 +37,7 @@ def odate_parse(odate_element: bs4.Tag) -> datetime:
                 raise ValueError(f"odate unix time is malformed: {odate_class}")
             try:
                 unix_time = int(unix_timestamp)
-                return datetime.fromtimestamp(unix_time, timezone.utc).replace(tzinfo=None)
+                return datetime.fromtimestamp(unix_time, UTC).replace(tzinfo=None)
             except (OverflowError, OSError, ValueError) as exc:
                 raise ValueError(f"odate unix time is malformed: {odate_class}") from exc
 

@@ -5,7 +5,7 @@ PrivateMessage, PrivateMessageCollection, PrivateMessageInbox, PrivateMessageSen
 """
 
 import re
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any, cast
 from unittest.mock import MagicMock, create_autospec, patch
 
@@ -2121,7 +2121,7 @@ class TestInvitationsApplicationsContacts:
         assert application.from_site == "pending"
         assert application.subject == "https://sandbox-for-codex.wikidot.com"
         assert application.preview == "https://sandbox-for-codex.wikidot.com — wikidotpy wire verify join application"
-        assert application.submitted_at == datetime.fromtimestamp(1797903990, tz=timezone.utc).replace(tzinfo=None)
+        assert application.submitted_at == datetime.fromtimestamp(1797903990, tz=UTC).replace(tzinfo=None)
 
     def test_get_applications_skips_rows_without_from(self, mock_client):
         mock_response = MagicMock()
