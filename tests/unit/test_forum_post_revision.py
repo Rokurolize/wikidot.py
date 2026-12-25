@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, cast
 from unittest.mock import MagicMock
 
@@ -73,7 +73,7 @@ def _revision_for_post(post: ForumPost, revision_id: int = 9001, rev_no: int = 0
         id=revision_id,
         rev_no=rev_no,
         created_by=_user(post.thread.site.client),
-        created_at=datetime.now(tz=timezone.utc),
+        created_at=datetime.now(tz=UTC),
     )
 
 
@@ -131,7 +131,7 @@ class TestForumPostRevisionCollectionInit:
             id=9001,
             rev_no=0,
             created_by=_user(mock_forum_post_no_http.thread.site.client),
-            created_at=datetime.now(tz=timezone.utc),
+            created_at=datetime.now(tz=UTC),
         )
         collection = ForumPostRevisionCollection(mock_forum_post_no_http, [revision])
         assert collection.post == mock_forum_post_no_http
@@ -144,7 +144,7 @@ class TestForumPostRevisionCollectionInit:
             id=9001,
             rev_no=0,
             created_by=_user(mock_forum_post_no_http.thread.site.client),
-            created_at=datetime.now(tz=timezone.utc),
+            created_at=datetime.now(tz=UTC),
         )
 
         with pytest.raises(ValueError, match="revisions must belong to the collection post"):
@@ -158,14 +158,14 @@ class TestForumPostRevisionCollectionInit:
                 id=9001,
                 rev_no=0,
                 created_by=_user(mock_forum_post_no_http.thread.site.client),
-                created_at=datetime.now(tz=timezone.utc),
+                created_at=datetime.now(tz=UTC),
             ),
             ForumPostRevision(
                 post=_post_with_id(mock_forum_post_no_http, 5002),
                 id=9002,
                 rev_no=1,
                 created_by=_user(mock_forum_post_no_http.thread.site.client),
-                created_at=datetime.now(tz=timezone.utc),
+                created_at=datetime.now(tz=UTC),
             ),
         ]
 
@@ -387,7 +387,7 @@ class TestForumPostRevisionCollectionFind:
             id=9001,
             rev_no=0,
             created_by=_user(mock_forum_post_no_http.thread.site.client),
-            created_at=datetime.now(tz=timezone.utc),
+            created_at=datetime.now(tz=UTC),
         )
         collection = ForumPostRevisionCollection(mock_forum_post_no_http, [revision])
         found = collection.find(9001)
@@ -423,7 +423,7 @@ class TestForumPostRevisionCollectionFind:
             id=9001,
             rev_no=0,
             created_by=_user(mock_forum_post_no_http.thread.site.client),
-            created_at=datetime.now(tz=timezone.utc),
+            created_at=datetime.now(tz=UTC),
         )
         collection = ForumPostRevisionCollection(mock_forum_post_no_http, [revision])
 
@@ -508,14 +508,14 @@ class TestForumPostRevisionCollectionFindByRevNo:
                 id=9001,
                 rev_no=0,
                 created_by=_user(mock_forum_post_no_http.thread.site.client),
-                created_at=datetime.now(tz=timezone.utc),
+                created_at=datetime.now(tz=UTC),
             ),
             ForumPostRevision(
                 post=mock_forum_post_no_http,
                 id=9002,
                 rev_no=1,
                 created_by=_user(mock_forum_post_no_http.thread.site.client),
-                created_at=datetime.now(tz=timezone.utc),
+                created_at=datetime.now(tz=UTC),
             ),
         ]
         collection = ForumPostRevisionCollection(mock_forum_post_no_http, revisions)
@@ -549,7 +549,7 @@ class TestForumPostRevisionCollectionFindByRevNo:
             id=9002,
             rev_no=1,
             created_by=_user(mock_forum_post_no_http.thread.site.client),
-            created_at=datetime.now(tz=timezone.utc),
+            created_at=datetime.now(tz=UTC),
         )
         collection = ForumPostRevisionCollection(mock_forum_post_no_http, [revision])
 
@@ -670,7 +670,7 @@ class TestForumPostRevisionCollectionParse:
         assert revisions[0].id == 9001
         assert revisions[0].created_by.name == "test_user"
         assert revisions[0].created_by.unix_name == "test-user"
-        assert revisions[0].created_at == datetime.fromtimestamp(1700000000, timezone.utc).replace(tzinfo=None)
+        assert revisions[0].created_at == datetime.fromtimestamp(1700000000, UTC).replace(tzinfo=None)
 
     def test_parse_skips_header_rows(self, mock_forum_post_no_http: ForumPost) -> None:
         """head行はリビジョン行として扱わず読み飛ばす"""
@@ -1088,7 +1088,7 @@ class TestForumPostRevisionCollectionAcquireAll:
             id=9001,
             rev_no=0,
             created_by=_user(mock_forum_post_no_http.thread.site.client),
-            created_at=datetime.now(tz=timezone.utc),
+            created_at=datetime.now(tz=UTC),
         )
         cached_collection = ForumPostRevisionCollection(mock_forum_post_no_http, [cached_revision])
         mock_forum_post_no_http._revisions = cached_collection
@@ -1179,7 +1179,7 @@ class TestForumPostRevisionCollectionAcquireAllForPosts:
             id=9001,
             rev_no=0,
             created_by=_user(mock_forum_post_no_http.thread.site.client),
-            created_at=datetime.now(tz=timezone.utc),
+            created_at=datetime.now(tz=UTC),
         )
         mock_forum_post_no_http._revisions = ForumPostRevisionCollection(mock_forum_post_no_http, [cached_revision])
         mock_forum_post_no_http.thread.site.amc_request = MagicMock()
@@ -1317,7 +1317,7 @@ class TestForumPostRevisionCollectionAcquireAllForPosts:
             id=9001,
             rev_no=0,
             created_by=_user(mock_forum_post_no_http.thread.site.client),
-            created_at=datetime.now(tz=timezone.utc),
+            created_at=datetime.now(tz=UTC),
             _html="<p>Cached revision HTML</p>",
         )
         cached_collection = ForumPostRevisionCollection(cached_duplicate_post, [cached_revision])
@@ -1456,7 +1456,7 @@ class TestForumPostRevisionCollectionAcquireAllForPosts:
             id=9001,
             rev_no=0,
             created_by=_user(mock_forum_post_no_http.thread.site.client),
-            created_at=datetime.now(tz=timezone.utc),
+            created_at=datetime.now(tz=UTC),
         )
         cached_collection = ForumPostRevisionCollection(mock_forum_post_no_http, [cached_revision])
         mock_forum_post_no_http._revisions = cached_collection
@@ -1490,7 +1490,7 @@ class TestForumPostRevisionCollectionAcquireAllForPosts:
             id=9001,
             rev_no=0,
             created_by=_user(mock_forum_post_no_http.thread.site.client),
-            created_at=datetime.now(tz=timezone.utc),
+            created_at=datetime.now(tz=UTC),
         )
         cached_collection = ForumPostRevisionCollection(mock_forum_post_no_http, [cached_revision])
         mock_forum_post_no_http._revisions = cached_collection
@@ -1512,7 +1512,7 @@ class TestForumPostRevisionCollectionAcquireAllForPosts:
             id=9001,
             rev_no=0,
             created_by=_user(mock_forum_post_no_http.thread.site.client),
-            created_at=datetime.now(tz=timezone.utc),
+            created_at=datetime.now(tz=UTC),
         )
         cached_collection = ForumPostRevisionCollection(mock_forum_post_no_http, [cached_revision])
         mock_forum_post_no_http._revisions = cached_collection
@@ -1626,7 +1626,7 @@ class TestForumPostRevisionCollectionAcquireAllForPosts:
             id=9001,
             rev_no=0,
             created_by=_user(mock_forum_post_no_http.thread.site.client),
-            created_at=datetime.now(tz=timezone.utc),
+            created_at=datetime.now(tz=UTC),
         )
         cached_collection = ForumPostRevisionCollection(mock_forum_post_no_http, [])
         cached_collection.append(cached_revision)
@@ -1683,14 +1683,14 @@ class TestForumPostRevisionCollectionAcquireAllForPosts:
             id=9001,
             rev_no=0,
             created_by=_user(mock_forum_post_no_http.thread.site.client),
-            created_at=datetime.now(tz=timezone.utc),
+            created_at=datetime.now(tz=UTC),
         )
         other_cached_revision = ForumPostRevision(
             post=other_post,
             id=9002,
             rev_no=0,
             created_by=_user(mock_forum_post_no_http.thread.site.client),
-            created_at=datetime.now(tz=timezone.utc),
+            created_at=datetime.now(tz=UTC),
         )
         mock_forum_post_no_http._revisions = ForumPostRevisionCollection(mock_forum_post_no_http, [cached_revision])
         other_post._revisions = ForumPostRevisionCollection(other_post, [other_cached_revision])
@@ -1943,7 +1943,7 @@ class TestForumPostRevisionCollectionGetHtmls:
             id=9001,
             rev_no=0,
             created_by=_user(mock_forum_post_no_http.thread.site.client),
-            created_at=datetime.now(tz=timezone.utc),
+            created_at=datetime.now(tz=UTC),
         )
         collection = ForumPostRevisionCollection(mock_forum_post_no_http, [revision])
         bad_entry: Any = bad_revision
@@ -1964,7 +1964,7 @@ class TestForumPostRevisionCollectionGetHtmls:
             id=9001,
             rev_no=0,
             created_by=_user(mock_forum_post_no_http.thread.site.client),
-            created_at=datetime.now(tz=timezone.utc),
+            created_at=datetime.now(tz=UTC),
         )
         collection = ForumPostRevisionCollection(mock_forum_post_no_http, [revision])
         bad_thread: Any = MagicMock()
@@ -1997,7 +1997,7 @@ class TestForumPostRevisionCollectionGetHtmls:
             id=9001,
             rev_no=0,
             created_by=_user(mock_forum_post_no_http.thread.site.client),
-            created_at=datetime.now(tz=timezone.utc),
+            created_at=datetime.now(tz=UTC),
         )
         collection = ForumPostRevisionCollection(mock_forum_post_no_http, [])
         collection.append(revision)
@@ -2084,14 +2084,14 @@ class TestForumPostRevisionCollectionGetHtmls:
                 id=9001,
                 rev_no=0,
                 created_by=_user(mock_forum_post_no_http.thread.site.client),
-                created_at=datetime.now(tz=timezone.utc),
+                created_at=datetime.now(tz=UTC),
             ),
             ForumPostRevision(
                 post=mock_forum_post_no_http,
                 id=9002,
                 rev_no=1,
                 created_by=_user(mock_forum_post_no_http.thread.site.client),
-                created_at=datetime.now(tz=timezone.utc),
+                created_at=datetime.now(tz=UTC),
             ),
         ]
         collection = ForumPostRevisionCollection(mock_forum_post_no_http, revisions)
@@ -2121,14 +2121,14 @@ class TestForumPostRevisionCollectionGetHtmls:
                 id=9001,
                 rev_no=0,
                 created_by=_user(mock_forum_post_no_http.thread.site.client),
-                created_at=datetime.now(tz=timezone.utc),
+                created_at=datetime.now(tz=UTC),
             ),
             ForumPostRevision(
                 post=mock_forum_post_no_http,
                 id=9002,
                 rev_no=1,
                 created_by=_user(mock_forum_post_no_http.thread.site.client),
-                created_at=datetime.now(tz=timezone.utc),
+                created_at=datetime.now(tz=UTC),
             ),
         ]
         collection = ForumPostRevisionCollection(mock_forum_post_no_http, revisions)
@@ -2154,7 +2154,7 @@ class TestForumPostRevisionCollectionGetHtmls:
             id=9001,
             rev_no=0,
             created_by=_user(mock_forum_post_no_http.thread.site.client),
-            created_at=datetime.now(tz=timezone.utc),
+            created_at=datetime.now(tz=UTC),
         )
         collection = ForumPostRevisionCollection(mock_forum_post_no_http, [revision])
 
@@ -2185,7 +2185,7 @@ class TestForumPostRevisionCollectionGetHtmls:
             id=9001,
             rev_no=0,
             created_by=_user(mock_forum_post_no_http.thread.site.client),
-            created_at=datetime.now(tz=timezone.utc),
+            created_at=datetime.now(tz=UTC),
         )
         collection = ForumPostRevisionCollection(mock_forum_post_no_http, [revision])
 
@@ -2217,14 +2217,14 @@ class TestForumPostRevisionCollectionGetHtmls:
                 id=9001,
                 rev_no=0,
                 created_by=_user(mock_forum_post_no_http.thread.site.client),
-                created_at=datetime.now(tz=timezone.utc),
+                created_at=datetime.now(tz=UTC),
             ),
             ForumPostRevision(
                 post=mock_forum_post_no_http,
                 id=9001,
                 rev_no=1,
                 created_by=_user(mock_forum_post_no_http.thread.site.client),
-                created_at=datetime.now(tz=timezone.utc),
+                created_at=datetime.now(tz=UTC),
             ),
         ]
         collection = ForumPostRevisionCollection(mock_forum_post_no_http, revisions)
@@ -2257,7 +2257,7 @@ class TestForumPostRevisionCollectionGetHtmls:
                 id=9001,
                 rev_no=0,
                 created_by=_user(mock_forum_post_no_http.thread.site.client),
-                created_at=datetime.now(tz=timezone.utc),
+                created_at=datetime.now(tz=UTC),
                 _html="<p>Cached revision HTML</p>",
             ),
             ForumPostRevision(
@@ -2265,7 +2265,7 @@ class TestForumPostRevisionCollectionGetHtmls:
                 id=9001,
                 rev_no=1,
                 created_by=_user(mock_forum_post_no_http.thread.site.client),
-                created_at=datetime.now(tz=timezone.utc),
+                created_at=datetime.now(tz=UTC),
             ),
         ]
         collection = ForumPostRevisionCollection(mock_forum_post_no_http, revisions)
@@ -2289,14 +2289,14 @@ class TestForumPostRevisionCollectionGetHtmls:
                 id=9001,
                 rev_no=0,
                 created_by=_user(mock_forum_post_no_http.thread.site.client),
-                created_at=datetime.now(tz=timezone.utc),
+                created_at=datetime.now(tz=UTC),
             ),
             ForumPostRevision(
                 post=mock_forum_post_no_http,
                 id=9002,
                 rev_no=1,
                 created_by=_user(mock_forum_post_no_http.thread.site.client),
-                created_at=datetime.now(tz=timezone.utc),
+                created_at=datetime.now(tz=UTC),
             ),
         ]
         collection = ForumPostRevisionCollection(mock_forum_post_no_http, revisions)
@@ -2321,7 +2321,7 @@ class TestForumPostRevisionCollectionGetHtmls:
             id=9001,
             rev_no=0,
             created_by=_user(mock_forum_post_no_http.thread.site.client),
-            created_at=datetime.now(tz=timezone.utc),
+            created_at=datetime.now(tz=UTC),
             _html="<p>Already acquired</p>",
         )
         collection = ForumPostRevisionCollection(mock_forum_post_no_http, [revision])
@@ -2347,7 +2347,7 @@ class TestForumPostRevisionBasic:
             id=9001,
             rev_no=0,
             created_by=_user(mock_forum_post_no_http.thread.site.client),
-            created_at=datetime.now(tz=timezone.utc),
+            created_at=datetime.now(tz=UTC),
         )
         result = str(revision)
         assert "ForumPostRevision" in result
@@ -2361,7 +2361,7 @@ class TestForumPostRevisionBasic:
             id=9001,
             rev_no=0,
             created_by=_user(mock_forum_post_no_http.thread.site.client),
-            created_at=datetime.now(tz=timezone.utc),
+            created_at=datetime.now(tz=UTC),
         )
         assert revision.is_html_acquired() is False
 
@@ -2372,7 +2372,7 @@ class TestForumPostRevisionBasic:
             id=9001,
             rev_no=0,
             created_by=_user(mock_forum_post_no_http.thread.site.client),
-            created_at=datetime.now(tz=timezone.utc),
+            created_at=datetime.now(tz=UTC),
             _html="<p>Test</p>",
         )
         assert revision.is_html_acquired() is True
@@ -2388,7 +2388,7 @@ class TestForumPostRevisionBasic:
                 id=9001,
                 rev_no=0,
                 created_by=_user(mock_forum_post_no_http.thread.site.client),
-                created_at=datetime.now(tz=timezone.utc),
+                created_at=datetime.now(tz=UTC),
                 _html=bad_html,
             )
 
@@ -2399,7 +2399,7 @@ class TestForumPostRevisionBasic:
             id=9001,
             rev_no=0,
             created_by=_user(mock_forum_post_no_http.thread.site.client),
-            created_at=datetime.now(tz=timezone.utc),
+            created_at=datetime.now(tz=UTC),
             _html="<p>Cached HTML</p>",
         )
 
@@ -2417,7 +2417,7 @@ class TestForumPostRevisionBasic:
                 id=9001,
                 rev_no=0,
                 created_by=_user(mock_forum_post_no_http.thread.site.client),
-                created_at=datetime.now(tz=timezone.utc),
+                created_at=datetime.now(tz=UTC),
             )
 
     @pytest.mark.parametrize("revision_id", [None, True, "9001", 9001.0])
@@ -2431,7 +2431,7 @@ class TestForumPostRevisionBasic:
                 id=bad_revision_id,
                 rev_no=0,
                 created_by=_user(mock_forum_post_no_http.thread.site.client),
-                created_at=datetime.now(tz=timezone.utc),
+                created_at=datetime.now(tz=UTC),
             )
 
     def test_init_rejects_negative_ids(self, mock_forum_post_no_http: ForumPost) -> None:
@@ -2442,7 +2442,7 @@ class TestForumPostRevisionBasic:
                 id=-1,
                 rev_no=0,
                 created_by=_user(mock_forum_post_no_http.thread.site.client),
-                created_at=datetime.now(tz=timezone.utc),
+                created_at=datetime.now(tz=UTC),
             )
 
     def test_init_accepts_zero_id(self, mock_forum_post_no_http: ForumPost) -> None:
@@ -2452,7 +2452,7 @@ class TestForumPostRevisionBasic:
             id=0,
             rev_no=0,
             created_by=_user(mock_forum_post_no_http.thread.site.client),
-            created_at=datetime.now(tz=timezone.utc),
+            created_at=datetime.now(tz=UTC),
         )
 
         assert revision.id == 0
@@ -2468,7 +2468,7 @@ class TestForumPostRevisionBasic:
                 id=9001,
                 rev_no=bad_rev_no,
                 created_by=_user(mock_forum_post_no_http.thread.site.client),
-                created_at=datetime.now(tz=timezone.utc),
+                created_at=datetime.now(tz=UTC),
             )
 
     def test_init_rejects_negative_revision_numbers(self, mock_forum_post_no_http: ForumPost) -> None:
@@ -2479,7 +2479,7 @@ class TestForumPostRevisionBasic:
                 id=9001,
                 rev_no=-1,
                 created_by=_user(mock_forum_post_no_http.thread.site.client),
-                created_at=datetime.now(tz=timezone.utc),
+                created_at=datetime.now(tz=UTC),
             )
 
     def test_init_accepts_zero_revision_number(self, mock_forum_post_no_http: ForumPost) -> None:
@@ -2489,7 +2489,7 @@ class TestForumPostRevisionBasic:
             id=9001,
             rev_no=0,
             created_by=_user(mock_forum_post_no_http.thread.site.client),
-            created_at=datetime.now(tz=timezone.utc),
+            created_at=datetime.now(tz=UTC),
         )
 
         assert revision.rev_no == 0
@@ -2505,7 +2505,7 @@ class TestForumPostRevisionBasic:
                 id=9001,
                 rev_no=0,
                 created_by=bad_created_by,
-                created_at=datetime.now(tz=timezone.utc),
+                created_at=datetime.now(tz=UTC),
             )
 
     def test_init_rejects_created_by_from_different_client(self, mock_forum_post_no_http: ForumPost) -> None:
@@ -2518,7 +2518,7 @@ class TestForumPostRevisionBasic:
                 id=9001,
                 rev_no=0,
                 created_by=other_client_user,
-                created_at=datetime.now(tz=timezone.utc),
+                created_at=datetime.now(tz=UTC),
             )
 
     @pytest.mark.parametrize("retained_id", [True, False, "12345", 12345.0, []])
@@ -2535,7 +2535,7 @@ class TestForumPostRevisionBasic:
                 id=9001,
                 rev_no=0,
                 created_by=created_by,
-                created_at=datetime.now(tz=timezone.utc),
+                created_at=datetime.now(tz=UTC),
             )
 
     @pytest.mark.parametrize("retained_id", [-1, -100])
@@ -2552,7 +2552,7 @@ class TestForumPostRevisionBasic:
                 id=9001,
                 rev_no=0,
                 created_by=created_by,
-                created_at=datetime.now(tz=timezone.utc),
+                created_at=datetime.now(tz=UTC),
             )
 
     @pytest.mark.parametrize("retained_id", [None, 0])
@@ -2568,7 +2568,7 @@ class TestForumPostRevisionBasic:
             id=9001,
             rev_no=0,
             created_by=created_by,
-            created_at=datetime.now(tz=timezone.utc),
+            created_at=datetime.now(tz=UTC),
         )
 
         assert revision.created_by.id == retained_id
@@ -2598,7 +2598,7 @@ class TestForumPostRevisionHtml:
             id=9001,
             rev_no=0,
             created_by=_user(mock_forum_post_no_http.thread.site.client),
-            created_at=datetime.now(tz=timezone.utc),
+            created_at=datetime.now(tz=UTC),
             _html="<p>Cached HTML</p>",
         )
         assert revision.html == "<p>Cached HTML</p>"
@@ -2610,7 +2610,7 @@ class TestForumPostRevisionHtml:
             id=9001,
             rev_no=0,
             created_by=_user(mock_forum_post_no_http.thread.site.client),
-            created_at=datetime.now(tz=timezone.utc),
+            created_at=datetime.now(tz=UTC),
         )
         mock_forum_post_no_http.thread.site.amc_request = MagicMock()
         mock_forum_post_no_http.thread.site.amc_request_with_retry = MagicMock(return_value=(None,))
@@ -2633,7 +2633,7 @@ class TestForumPostRevisionHtml:
             id=9001,
             rev_no=0,
             created_by=_user(mock_forum_post_no_http.thread.site.client),
-            created_at=datetime.now(tz=timezone.utc),
+            created_at=datetime.now(tz=UTC),
         )
         bad_thread: Any = MagicMock()
         mock_forum_post_no_http.thread = bad_thread
@@ -2653,7 +2653,7 @@ class TestForumPostRevisionHtml:
             id=9001,
             rev_no=0,
             created_by=_user(mock_forum_post_no_http.thread.site.client),
-            created_at=datetime.now(tz=timezone.utc),
+            created_at=datetime.now(tz=UTC),
         )
         mock_response = MagicMock()
         mock_response.json.return_value = {}
@@ -2679,7 +2679,7 @@ class TestForumPostRevisionHtml:
             id=9001,
             rev_no=0,
             created_by=_user(mock_forum_post_no_http.thread.site.client),
-            created_at=datetime.now(tz=timezone.utc),
+            created_at=datetime.now(tz=UTC),
         )
         revision.html = "<p>New HTML</p>"
         assert revision.html == "<p>New HTML</p>"
@@ -2693,7 +2693,7 @@ class TestForumPostRevisionHtml:
             id=9001,
             rev_no=0,
             created_by=_user(mock_forum_post_no_http.thread.site.client),
-            created_at=datetime.now(tz=timezone.utc),
+            created_at=datetime.now(tz=UTC),
         )
         revision.html = "<p>Cached HTML</p>"
         bad_html: Any = html

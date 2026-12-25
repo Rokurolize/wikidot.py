@@ -4,7 +4,7 @@ User の user:info タブ取得（module.user_info）のユニットテスト
 fixture は 2026-09-28 の実機応答（tests/fixtures/amc_responses/user/）から行数だけ削って作っている。
 """
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from unittest.mock import MagicMock, create_autospec
 
 import pytest
@@ -71,7 +71,7 @@ class TestUserGetChanges:
         assert changes[0].page_fullname == "ait-series"
         assert changes[0].page_title == "研究資料#07 - ヤングAI"
         assert changes[0].revision_no == 10
-        assert changes[0].changed_at == datetime.fromtimestamp(1713550160, tz=timezone.utc).replace(tzinfo=None)
+        assert changes[0].changed_at == datetime.fromtimestamp(1713550160, tz=UTC).replace(tzinfo=None)
         assert changes[0].flags == ["S", "T"]
 
     def test_new_page_row_has_revision_no_zero(self, mock_client, user, load_json_fixture):
@@ -193,7 +193,7 @@ class TestUserGetPosts:
         post = posts[0]
         assert post.title == "Coming up soon:"
         assert post.url == "https://scp-wiki.wikidot.com/scp-9418/comments/show#post-9081419"
-        assert post.created_at == datetime.fromtimestamp(1790512849, tz=timezone.utc).replace(tzinfo=None)
+        assert post.created_at == datetime.fromtimestamp(1790512849, tz=UTC).replace(tzinfo=None)
         assert post.content.startswith("SCP-10648 - The Aether II")
         assert post.post_id == 9081419
         assert post.site_title == "SCP Foundation"
@@ -289,7 +289,7 @@ class TestUserGetProfile:
         assert body == {"moduleName": "userinfo/UserInfoProfileModule", "user_id": 8823243}
         assert profile.real_name == "或る祝杯"
         assert profile.website == "https://kleismic.com"
-        assert profile.member_since == datetime.fromtimestamp(1696412553, tz=timezone.utc).replace(tzinfo=None)
+        assert profile.member_since == datetime.fromtimestamp(1696412553, tz=UTC).replace(tzinfo=None)
         assert profile.account_type == "free"
         assert profile.karma_level == "high"
         assert profile.fields == {
