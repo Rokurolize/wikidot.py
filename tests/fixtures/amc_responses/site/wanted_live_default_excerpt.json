@@ -1,0 +1,10 @@
+{
+  "status": "ok",
+  "CURRENT_TIMESTAMP": 1798639080,
+  "body": "            <h1>List of wanted pages</h1>\n        <p>\n            Here is a list of pages that do not exist but there are links that point to them.        </p>\n        <div class=\"wanted-pages-module\">\n\n\n            <div class=\"pager\"><span class=\"pager-no\">page 1 of 453</span><span class=\"current\">1</span><span class=\"target\"><a href=\"javascript:;\" onclick=\"WIKIDOT.modules.WantedPagesModule.updateList(2, this)\">2</a></span><span class=\"target\"><a href=\"javascript:;\" onclick=\"WIKIDOT.modules.WantedPagesModule.updateList(3, this)\">3</a></span><span class=\"dots\">...</span><span class=\"target\"><a href=\"javascript:;\" onclick=\"WIKIDOT.modules.WantedPagesModule.updateList(452, this)\">452</a></span><span class=\"target\"><a href=\"javascript:;\" onclick=\"WIKIDOT.modules.WantedPagesModule.updateList(453, this)\">453</a></span><span class=\"target\"><a href=\"javascript:;\" onclick=\"WIKIDOT.modules.WantedPagesModule.updateList(2, this)\">next &raquo;</a></span></div>\n    \n\n    <table class=\"form grid\" style=\"margin: 1em auto;\">\n        <tr>\n            <th>\n                Linked from            </th>\n            <th>\n                Linked to (wanted page name)            </th>\n        </tr>",
+  "jsInclude": [
+    "https://d3g0gp89917ko0.cloudfront.net/v--1e049c54eb7c/common--modules/js/sitetools/WantedPagesModule.js"
+  ],
+  "cssInclude": [],
+  "callbackIndex": "0"
+}

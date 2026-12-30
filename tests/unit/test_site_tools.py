@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock
 
 import pytest
@@ -62,25 +62,71 @@ class TestSiteToolsSimpleViews:
 
 
 class TestSiteToolsWantedPages:
-    """get_wanted_pagesのテスト"""
+    """get_wanted_pagesのテスト
 
-    def test_get_wanted_pages_default(self, mock_site_no_http: Site) -> None:
-        mock_site_no_http.amc_request = MagicMock(
-            return_value=[_mock_response({"status": "ok", "body": "<div>wanted</div>"})]
-        )
-        mock_site_no_http.tools.get_wanted_pages()
-        body = mock_site_no_http.amc_request.call_args[0][0][0]
-        assert "p" not in body
-        assert "embed" not in body
+    Fixtures are exact prefixes (through the table header) of live AMC
+    responses captured 2026-12-30 from sandbox-for-codex.wikidot.com with
+    sandbox account A. The full default and p=1 bodies were byte-identical
+    (31,645 bytes); p=2 rendered page 2 of 453; embed="true" removed the
+    heading, introduction, and div.wanted-pages-module wrapper while keeping
+    the pager and table, including when combined with p=2.
+    """
 
-    def test_get_wanted_pages_with_params(self, mock_site_no_http: Site) -> None:
-        mock_site_no_http.amc_request = MagicMock(
-            return_value=[_mock_response({"status": "ok", "body": "<div>wanted</div>"})]
-        )
-        mock_site_no_http.tools.get_wanted_pages(page=2, embed=True)
-        body = mock_site_no_http.amc_request.call_args[0][0][0]
-        assert body["p"] == 2
-        assert body["embed"] == "true"
+    @staticmethod
+    def _get_wanted_pages(mock_site_no_http: Site, response: dict[str, Any], **kwargs: Any) -> tuple[str, MagicMock]:
+        mock_request = MagicMock(return_value=[_mock_response(response)])
+        mock_site_no_http.amc_request = mock_request
+        return mock_site_no_http.tools.get_wanted_pages(**kwargs), mock_request
+
+    def test_get_wanted_pages_default_live_shape(self, mock_site_no_http: Site, site_wanted_live_default: dict) -> None:
+        body, mock_request = self._get_wanted_pages(mock_site_no_http, site_wanted_live_default)
+
+        assert body == site_wanted_live_default["body"]
+        assert "<h1>List of wanted pages</h1>" in body
+        assert '<div class="wanted-pages-module">' in body
+        assert '<span class="pager-no">page 1 of 453</span>' in body
+        assert '<span class="current">1</span>' in body
+        mock_request.assert_called_once_with([{"moduleName": "sitetools/WantedPagesModule"}])
+
+    def test_get_wanted_pages_page_one_matches_default_live_shape(
+        self, mock_site_no_http: Site, site_wanted_live_default: dict
+    ) -> None:
+        body, mock_request = self._get_wanted_pages(mock_site_no_http, site_wanted_live_default, page=1)
+
+        assert body == site_wanted_live_default["body"]
+        mock_request.assert_called_once_with([{"moduleName": "sitetools/WantedPagesModule", "p": 1}])
+
+    def test_get_wanted_pages_page_two_live_shape(self, mock_site_no_http: Site, site_wanted_live_p2: dict) -> None:
+        body, mock_request = self._get_wanted_pages(mock_site_no_http, site_wanted_live_p2, page=2)
+
+        assert body == site_wanted_live_p2["body"]
+        assert "<h1>List of wanted pages</h1>" in body
+        assert '<span class="pager-no">page 2 of 453</span>' in body
+        assert '<span class="current">2</span>' in body
+        mock_request.assert_called_once_with([{"moduleName": "sitetools/WantedPagesModule", "p": 2}])
+
+    def test_get_wanted_pages_embed_live_shape(self, mock_site_no_http: Site, site_wanted_live_embed: dict) -> None:
+        body, mock_request = self._get_wanted_pages(mock_site_no_http, site_wanted_live_embed, embed=True)
+
+        assert body == site_wanted_live_embed["body"]
+        assert body.lstrip().startswith('<div class="pager">')
+        assert "<h1>List of wanted pages</h1>" not in body
+        assert "wanted-pages-module" not in body
+        assert '<span class="pager-no">page 1 of 453</span>' in body
+        mock_request.assert_called_once_with([{"moduleName": "sitetools/WantedPagesModule", "embed": "true"}])
+
+    def test_get_wanted_pages_page_two_embed_live_shape(
+        self, mock_site_no_http: Site, site_wanted_live_p2_embed: dict
+    ) -> None:
+        body, mock_request = self._get_wanted_pages(mock_site_no_http, site_wanted_live_p2_embed, page=2, embed=True)
+
+        assert body == site_wanted_live_p2_embed["body"]
+        assert body.lstrip().startswith('<div class="pager">')
+        assert "<h1>List of wanted pages</h1>" not in body
+        assert "wanted-pages-module" not in body
+        assert '<span class="pager-no">page 2 of 453</span>' in body
+        assert '<span class="current">2</span>' in body
+        mock_request.assert_called_once_with([{"moduleName": "sitetools/WantedPagesModule", "p": 2, "embed": "true"}])
 
 
 class TestSiteToolsExpandCategory:

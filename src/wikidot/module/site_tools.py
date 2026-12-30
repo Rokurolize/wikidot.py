@@ -67,14 +67,25 @@ class SiteToolsAccessor:
         Parameters
         ----------
         page : int | None, default None
-            Page number for pagination
+            Page number for pagination (1-indexed). When omitted, live
+            Wikidot renders page 1, byte-identical to ``page=1``.
         embed : bool, default False
-            Whether to render in embedded (no-chrome) mode
+            Whether to render in embedded (no-chrome) mode. When true, live
+            Wikidot omits the heading, introduction, and
+            ``div.wanted-pages-module`` wrapper, leaving the pager and table.
 
         Returns
         -------
         str
-            Rendered HTML body
+            Rendered HTML body, returned verbatim
+
+        Notes
+        -----
+        The ``p`` and ``embed="true"`` request parameters were verified live
+        on 2026-12-30 against sandbox-for-codex.wikidot.com: the default and
+        ``p=1`` bodies were byte-identical, ``p=2`` rendered page 2 of the
+        pager, and ``embed="true"`` removed only the module chrome, both on
+        its own and combined with ``p=2``.
         """
         body: dict[str, Any] = {
             "moduleName": "sitetools/WantedPagesModule",
