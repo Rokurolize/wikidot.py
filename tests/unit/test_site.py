@@ -4644,6 +4644,36 @@ class TestSiteGetRecentChanges:
         assert changes[1].page_fullname == "scp-001"
         assert changes[1].revision_no == 1
 
+    def test_get_recent_changes_parses_live_sitechanges_shape(self, site_changes: dict[str, Any]) -> None:
+        """live SiteChanges HTML (oracle-modules-3 capture wpr-bh-or3t-01, 2026-12-30)
+
+        編集コメントは table の後ろの div.comments にあり、旧fixtureの
+        2行目 td.comments 前提では comment が常に None になっていた。
+        """
+        body = (
+            '<div class="pager"><span class="pager-no">page 1</span><span class="current">1</span></div>'
+            '<div class="changes-list-item"><table><tr>'
+            '<td class="title"><a href="/wpr-bh-or3t-01">modules/live-site</a></td>'
+            '<td class="flags"> <span class="spantip" title="new page created">N</span> </td>'
+            '<td class="mod-date"><span class="odate time_1798636189 format_%25e%20%25b%20%25Y%20-%20%25H%3A%25M%3A%25S%7Cagohover">30 Dec 2026 13:09</span></td>'
+            '<td class="revision-no">(new)</td>'
+            '<td class="mod-by"><span class="printuser"><a href="https://www.wikidot.com/user:info/scpaiueouiuiuiui" '
+            'onclick="WIKIDOT.page.listeners.userInfo(8955132); return false;">scpaiueouiuiuiui</a></span></td>'
+            "</tr></table>"
+            '<div class="comments">automated parity capture</div></div>'
+        )
+        site = self._site_with_recent_change_body(body, site_changes)
+
+        changes = site.get_recent_changes()
+
+        assert len(changes) == 1
+        assert changes[0].page_fullname == "wpr-bh-or3t-01"
+        assert changes[0].page_title == "modules/live-site"
+        assert changes[0].revision_no == 0
+        assert changes[0].flags == ["N"]
+        assert changes[0].comment == "automated parity capture"
+        assert changes[0].changed_by.name == "scpaiueouiuiuiui"
+
     def test_get_recent_changes_missing_table_includes_context(self, site_changes: dict[str, Any]) -> None:
         body = re.sub(r"<table>.*?</table>", "", site_changes["body"], count=1, flags=re.DOTALL)
         site = self._site_with_recent_change_body(body, site_changes)
@@ -4664,7 +4694,7 @@ class TestSiteGetRecentChanges:
 
     def test_get_recent_changes_empty_comment_becomes_none(self, site_changes: dict[str, Any]) -> None:
         body = site_changes["body"].replace(
-            '<td class="comments">Test edit comment</td>', '<td class="comments"></td>', 1
+            '<div class="comments">Test edit comment</div>', '<div class="comments"></div>', 1
         )
         site = self._site_with_recent_change_body(body, site_changes)
 
@@ -4723,8 +4753,8 @@ class TestSiteGetRecentChanges:
 <td class="revision-no">(rev. 3)</td>
 <td class="mod-by"><span class="printuser"><a href="http://www.wikidot.com/user:info/real-user">real-user</a></span></td>
 </tr>
-<tr>
-<td class="comments">
+</table>
+<div class="comments">
 Real edit comment
 <div class="changes-list-item">
 <table>
@@ -4737,9 +4767,7 @@ Real edit comment
 </tr>
 </table>
 </div>
-</td>
-</tr>
-</table>
+</div>
 </div>
             """
         }
@@ -4769,8 +4797,8 @@ Real edit comment
             ssl_supported=True,
         )
         body = site_changes["body"].replace(
-            '<td class="comments">Test edit comment</td>',
-            '<td class="comments"><p>First <span>part</span></p><p>Second part</p></td>',
+            '<div class="comments">Test edit comment</div>',
+            '<div class="comments"><p>First <span>part</span></p><p>Second part</p></div>',
             1,
         )
         mock_response = MagicMock()
@@ -5612,8 +5640,8 @@ Real edit comment
                 "",
             )
             .replace(
-                '<td class="comments">Test edit comment</td>',
-                '<td class="comments">Test edit comment<div class="pager"><a href="#">1</a><a href="#">2</a></div></td>',
+                '<div class="comments">Test edit comment</div>',
+                '<div class="comments">Test edit comment<div class="pager"><a href="#">1</a><a href="#">2</a></div></div>',
             )
         )
         mock_response = MagicMock()
@@ -5648,8 +5676,8 @@ Real edit comment
                 "",
             )
             .replace(
-                '<td class="comments">Test edit comment</td>',
-                '<td class="comments">Test edit comment<div class="pager"><a href="#">1</a><a href="#">2</a></div></td>',
+                '<div class="comments">Test edit comment</div>',
+                '<div class="comments">Test edit comment<div class="pager"><a href="#">1</a><a href="#">2</a></div></div>',
             )
         )
         mock_response = MagicMock()
@@ -5682,7 +5710,7 @@ Real edit comment
         first_response.json.return_value = {
             **site_changes,
             "body": (
-                '<table><tr><td class="comments"><div class="pager"><a href="#">1</a><a href="#">999</a></div></td></tr></table>'
+                '<div class="comments"><div class="pager"><a href="#">1</a><a href="#">999</a></div></div>'
                 '<div class="pager"><a href="#">1</a><a href="#">2</a></div>'
                 f"{body_without_pager}"
             ),

@@ -140,7 +140,7 @@ class TestSiteToolsRecentChanges:
             '<td class="revision-no">3</td>'
             f'<td class="mod-by">{printuser_html}</td>'
             '<td class="mod-date"><span class="odate time_1700000000">14 Nov 2023</span></td>'
-            '<td class="comments">edit note</td>'
+            '<div class="comments">edit note</div>'
             '<td class="flags"><span>S</span></td>'
             "</div>"
         )
@@ -155,6 +155,45 @@ class TestSiteToolsRecentChanges:
         assert changes[0].comment == "edit note"
         assert changes[0].flags == ["S"]
 
+    def test_parses_live_sitechanges_shape(self, mock_site_no_http: Site) -> None:
+        """live SiteChanges HTML (oracle-modules-3 capture wpr-bh-or3t-01, 2026-12-30)
+
+        新規作成行は revision-no が "(new)"、編集コメントは table の後ろの
+        div.comments、flags は span.spantip。旧fixtureの td.comments 前提では
+        コメントが落ち、(new) 行で例外になっていた。
+        """
+        html = (
+            '<div class="changes-list-item"><table><tr>'
+            '<td class="title"><a href="/wpr-bh-or3t-01">modules/live-site</a></td>'
+            '<td class="flags"> <span class="spantip" title="new page created">N</span> </td>'
+            '<td class="mod-date"><span class="odate time_1798636189 format_%25e%20%25b%20%25Y%20-%20%25H%3A%25M%3A%25S%7Cagohover">30 Dec 2026 13:09</span></td>'
+            '<td class="revision-no">(new)</td>'
+            '<td class="mod-by"><span class="printuser"><a href="https://www.wikidot.com/user:info/scpaiueouiuiuiui" '
+            'onclick="WIKIDOT.page.listeners.userInfo(8955132); return false;">scpaiueouiuiuiui</a></span></td>'
+            "</tr></table>"
+            '<div class="comments">automated parity capture</div></div>'
+            '<div class="changes-list-item"><table><tr>'
+            '<td class="title"><a href="/edited-page">Edited Page</a></td>'
+            '<td class="flags"><span class="spantip" title="content source text changed">S</span></td>'
+            '<td class="mod-date"><span class="odate time_1798636200">30 Dec 2026 13:10</span></td>'
+            '<td class="revision-no">(rev. 3)</td>'
+            '<td class="mod-by"><span class="printuser"><a href="https://www.wikidot.com/user:info/scpaiueouiuiuiui" '
+            'onclick="WIKIDOT.page.listeners.userInfo(8955132); return false;">scpaiueouiuiuiui</a></span></td>'
+            "</tr></table></div>"
+        )
+        mock_site_no_http.amc_request = MagicMock(return_value=[_mock_response({"status": "ok", "body": html})])
+
+        changes = mock_site_no_http.tools.get_recent_changes()
+
+        assert len(changes) == 2
+        assert changes[0].page_fullname == "wpr-bh-or3t-01"
+        assert changes[0].page_title == "modules/live-site"
+        assert changes[0].revision_no == 0
+        assert changes[0].flags == ["N"]
+        assert changes[0].comment == "automated parity capture"
+        assert changes[1].revision_no == 3
+        assert changes[1].comment is None
+
     def test_empty_comment_normalizes_to_none(self, mock_site_no_http: Site) -> None:
         printuser_html = (
             '<span class="printuser avatarhover">'
@@ -168,7 +207,7 @@ class TestSiteToolsRecentChanges:
             '<td class="revision-no">3</td>'
             f'<td class="mod-by">{printuser_html}</td>'
             '<td class="mod-date"><span class="odate time_1700000000">14 Nov 2023</span></td>'
-            '<td class="comments">   </td>'
+            '<div class="comments">   </div>'
             "</div>"
         )
         mock_site_no_http.amc_request = MagicMock(return_value=[_mock_response({"status": "ok", "body": html})])
@@ -179,7 +218,9 @@ class TestSiteToolsRecentChanges:
 
     @staticmethod
     def _change_html(*, title: str, odate: str, revision: str, user: str, comment: str = "note") -> str:
-        return f'<div class="changes-list-item">{title}{revision}{user}{odate}<td class="comments">{comment}</td></div>'
+        return (
+            f'<div class="changes-list-item">{title}{revision}{user}{odate}<div class="comments">{comment}</div></div>'
+        )
 
     def test_missing_required_elements_raise(self, mock_site_no_http: Site) -> None:
         printuser_html = (

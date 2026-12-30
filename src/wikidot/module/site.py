@@ -2039,7 +2039,7 @@ class Site:
         def iter_changes(html: BeautifulSoup, page_no: int) -> Iterator[SiteChange]:
             change_index = 0
             for item in html.select("div.changes-list-item"):
-                if item.find_parent("table") is not None:
+                if item.find_parent("div", class_="changes-list-item") is not None:
                     continue
 
                 change_index += 1
@@ -2054,7 +2054,7 @@ class Site:
 
                 metadata_row = rows[0]
 
-                comment_elem = rows[1].find("td", class_="comments", recursive=False) if len(rows) > 1 else None
+                comment_elem = item.find("div", class_="comments", recursive=False)
                 comment = comment_elem.get_text(" ", strip=True) if comment_elem else None
                 if comment == "":
                     comment = None
@@ -2132,7 +2132,7 @@ class Site:
 
         def is_in_comment_cell(element: Tag) -> bool:
             for ancestor in element.parents:
-                if ancestor.name == "td" and "comments" in class_values(ancestor):
+                if ancestor.name == "div" and "comments" in class_values(ancestor):
                     return True
             return False
 
