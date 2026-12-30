@@ -210,7 +210,7 @@ class SiteToolsAccessor:
 
         changes: list[SiteChange] = []
         for item in html.select("div.changes-list-item"):
-            comment_elem = item.select_one("td.comments")
+            comment_elem = item.select_one("div.comments")
             comment = comment_elem.get_text().strip() if comment_elem else None
             if comment == "":
                 comment = None
@@ -232,10 +232,13 @@ class SiteToolsAccessor:
             if rev_elem is None:
                 raise NoElementException("Revision number element is not found.")
             rev_text = rev_elem.get_text()
-            rev_match = re.search(r"(\d+)", rev_text)
-            if rev_match is None:
-                raise NoElementException("Revision number is not found.")
-            revision_no = int(rev_match.group(1))
+            if "(new)" in rev_text:
+                revision_no = 0
+            else:
+                rev_match = re.search(r"(\d+)", rev_text)
+                if rev_match is None:
+                    raise NoElementException("Revision number is not found.")
+                revision_no = int(rev_match.group(1))
 
             user_elem = item.select_one("td.mod-by span.printuser")
             if user_elem is None:
