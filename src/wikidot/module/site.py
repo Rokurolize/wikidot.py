@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 
 import httpx
 from bs4 import BeautifulSoup, Tag
+from bs4.element import NavigableString
 
 if sys.version_info >= (3, 12):  # pragma: no cover - Python >=3.12 compatibility branch
     from typing import Unpack
@@ -716,6 +717,44 @@ class PageSourceResult:
         }
 
 
+@dataclass(frozen=True)
+class PageCalendarMonth:
+    """
+    Page count for one month of a site archive calendar
+
+    Attributes
+    ----------
+    month : int
+        Month number (1-12)
+    count : int
+        Number of pages in the month, as reported by Wikidot
+    """
+
+    month: int
+    count: int
+
+
+@dataclass(frozen=True)
+class PageCalendarYear:
+    """
+    Page counts for one year of a site archive calendar
+
+    Attributes
+    ----------
+    year : int
+        Four-digit year
+    count : int
+        Number of pages in the year, as reported by Wikidot
+    months : tuple[PageCalendarMonth, ...]
+        Per-month counts in the order Wikidot returns them (newest month
+        first). Months with no pages are absent.
+    """
+
+    year: int
+    count: int
+    months: tuple[PageCalendarMonth, ...] = ()
+
+
 class SitePagesAccessor:
     """
     A class that provides operations on page collections within a site
@@ -828,6 +867,97 @@ class SitePagesAccessor:
                 f"Page count is not found for site: {self.site.unix_name} (body text: {text!r})"
             )
         return int(text)
+
+    #: Archive link forms in PageCalendarModule output: ``//date/2026``
+    #: for a year and ``//date/2026.12`` for a month (the month is not
+    #: zero-padded). A ``tags`` request parameter only prefixes these
+    #: links with ``//tag/<tag>`` and does not filter the counts, so this
+    #: library does not send it.
+    _CALENDAR_LINK_RE = re.compile(r"/date/([0-9]{4})(?:\.([0-9]{1,2}))?$")
+    _CALENDAR_COUNT_RE = re.compile(r"\(([0-9]+)\)\s*$")
+
+    @classmethod
+    def _parse_calendar_link(cls, link: Tag | NavigableString | None) -> tuple[int, int | None, int] | None:
+        """Parse one calendar archive link into (year, month or None, count)."""
+        if not isinstance(link, Tag):
+            return None
+        href_match = cls._CALENDAR_LINK_RE.search(str(link.get("href") or ""))
+        count_match = cls._CALENDAR_COUNT_RE.search(link.get_text(strip=True))
+        if href_match is None or count_match is None:
+            return None
+        month = int(href_match.group(2)) if href_match.group(2) is not None else None
+        return int(href_match.group(1)), month, int(count_match.group(1))
+
+    def calendar(self, category: str | None = None) -> tuple[PageCalendarYear, ...]:
+        """
+        Get per-year and per-month page counts for the site archive
+
+        Asks Wikidot's PageCalendarModule for the archive calendar: how
+        many pages fall in each year and month, newest first. Months with
+        no pages are absent from the result.
+
+        Parameters
+        ----------
+        category : str | None, default None
+            Category to count. None sends no category, which counts the
+            ``_default`` category (the module default). ``"*"`` counts
+            every category, and a comma-separated list such as
+            ``"_default,system"`` counts those categories together.
+
+        Returns
+        -------
+        tuple[PageCalendarYear, ...]
+            Year entries in the order Wikidot returns them (newest year
+            first), each with its month entries
+
+        Raises
+        ------
+        ValueError
+            When ``category`` is neither None nor a non-empty string
+        NoElementException
+            When the calendar cannot be parsed from the response body
+
+        Notes
+        -----
+        Verified live on 2026-12-30 against sandbox-for-codex.wikidot.com:
+        ``list/PageCalendarModule`` renders ``div.page-calendar-box`` with
+        one nested list per year; year links are ``//date/<year>`` with
+        text ``<year> (<count>)`` and month links ``//date/<year>.<month>``
+        (month not zero-padded) with text ``<Month name> (<count>)``.
+        A bare request and ``category="_default"`` returned identical
+        counts, ``category="*"`` counted more pages across more months,
+        a comma-separated category list summed its categories, and a
+        nonexistent category answered ``not_ok``. The module's ``tags``
+        parameter does not filter the counts; it only prefixes the
+        archive links with ``//tag/<tag>``, so it is not exposed here.
+        """
+        if category is not None and (not isinstance(category, str) or not category.strip()):
+            raise ValueError("category must be a non-empty string or None")
+        body: dict[str, Any] = {"moduleName": "list/PageCalendarModule"}
+        if category is not None:
+            body["category"] = category
+        response = self.site.amc_request([body])[0]
+        html = BeautifulSoup(require_body(response, "list/PageCalendarModule"), "lxml")
+        box = html.select_one("div.page-calendar-box")
+        if box is None:
+            raise exceptions.NoElementException(f"Page calendar is not found for site: {self.site.unix_name}")
+        years: list[PageCalendarYear] = []
+        for year_item in box.select(":scope > ul > li"):
+            parsed_year = self._parse_calendar_link(year_item.find("a", recursive=False))
+            if parsed_year is None or parsed_year[1] is not None:
+                raise exceptions.NoElementException(
+                    f"Page calendar year is not parseable for site: {self.site.unix_name}"
+                )
+            months: list[PageCalendarMonth] = []
+            for month_item in year_item.select(":scope > ul > li"):
+                parsed_month = self._parse_calendar_link(month_item.find("a", recursive=False))
+                if parsed_month is None or parsed_month[1] is None:
+                    raise exceptions.NoElementException(
+                        f"Page calendar month is not parseable for site: {self.site.unix_name}"
+                    )
+                months.append(PageCalendarMonth(month=parsed_month[1], count=parsed_month[2]))
+            years.append(PageCalendarYear(year=parsed_year[0], count=parsed_year[2], months=tuple(months)))
+        return tuple(years)
 
     @staticmethod
     def _normalize_required_tags(required_tags: str | list[str] | None) -> set[str]:
