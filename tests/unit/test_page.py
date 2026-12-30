@@ -612,6 +612,90 @@ class TestPageCollectionParse:
         assert pages[0].parent_fullname is None
         assert pages[0].rating_percent is None
 
+    def test_parse_live_listpages_parent_variables(
+        self, mock_site_no_http: Site, page_listpages_live_parent: dict[str, Any]
+    ) -> None:
+        """live ListPages body (sandbox-for-codex wdp-lpv-20261230-parent, page 1470425604, captured 2026-12-30)
+
+        wikidot.pyの正確なmodule_bodyで取得した実レスポンス。コメント済み・
+        子ページあり・隠しタグあり・編集済みの形状で、commented_by_linked /
+        updated_by_linked / children / revisions / _tags / category / name を固定する。
+        rating_percentはrating無効サイトでは未展開のまま返り、Noneになる。
+        """
+        html_body = BeautifulSoup(page_listpages_live_parent["body"], "lxml")
+
+        pages = PageCollection._parse(mock_site_no_http, html_body)
+
+        assert len(pages) == 1
+        page = pages[0]
+        assert page.fullname == "wdp-lpv-20261230-parent"
+        assert page.category == "_default"
+        assert page.name == "wdp-lpv-20261230-parent"
+        assert page.parent_fullname is None
+        assert page.children_count == 1
+        assert page.comments_count == 1
+        assert page.revisions_count == 2
+        assert page.rating == 0
+        assert page.votes_count == 0
+        assert page.rating_percent is None
+        assert page.tags == ["lpvvisible", "_lpvhidden"]
+        assert page.updated_by is not None
+        assert page.updated_by.unix_name == "scpaiueouiuiuiui"
+        assert page.commented_by is not None
+        assert page.commented_by.unix_name == "scpaiueouiuiuiui"
+        assert page.commented_at is not None
+
+    def test_parse_live_listpages_child_variables(
+        self, mock_site_no_http: Site, page_listpages_live_child: dict[str, Any]
+    ) -> None:
+        """live ListPages body (sandbox-for-codex lpvtest:wdp-lpv-20261230-child, page 1470425606, captured 2026-12-30)
+
+        非デフォルトカテゴリと親ページ設定済みの形状。空のcommented_by_linked /
+        tags / _tagsはvalue span自体が省略されて返る。
+        """
+        html_body = BeautifulSoup(page_listpages_live_child["body"], "lxml")
+
+        pages = PageCollection._parse(mock_site_no_http, html_body)
+
+        assert len(pages) == 1
+        page = pages[0]
+        assert page.fullname == "lpvtest:wdp-lpv-20261230-child"
+        assert page.category == "lpvtest"
+        assert page.name == "wdp-lpv-20261230-child"
+        assert page.parent_fullname == "wdp-lpv-20261230-parent"
+        assert page.children_count == 0
+        assert page.comments_count == 0
+        assert page.revisions_count == 1
+        assert page.rating_percent is None
+        assert page.tags == []
+        assert page.commented_by is None
+        assert page.commented_at is None
+        assert page.updated_by is not None
+        assert page.updated_by.unix_name == "scpaiueouiuiuiui"
+
+    def test_parse_live_listpages_plain_variables(
+        self, mock_site_no_http: Site, page_listpages_live_plain: dict[str, Any]
+    ) -> None:
+        """live ListPages body (sandbox-for-codex wdp-lpv-20261230-plain, page 1470425607, captured 2026-12-30)
+
+        未編集ページではrevisionsは0 (最新リビジョン番号) で、parent_fullname /
+        commented_by_linked / tags / _tagsの空形状を固定する。
+        """
+        html_body = BeautifulSoup(page_listpages_live_plain["body"], "lxml")
+
+        pages = PageCollection._parse(mock_site_no_http, html_body)
+
+        assert len(pages) == 1
+        page = pages[0]
+        assert page.category == "_default"
+        assert page.name == "wdp-lpv-20261230-plain"
+        assert page.parent_fullname is None
+        assert page.children_count == 0
+        assert page.revisions_count == 0
+        assert page.rating_percent is None
+        assert page.tags == []
+        assert page.commented_by is None
+
     def test_parse_no_element_exception(self, mock_site_no_http: Site, page_listpages_invalid: dict[str, Any]) -> None:
         """必須要素がない場合にNoElementExceptionを送出"""
         html_body = BeautifulSoup(page_listpages_invalid["body"], "lxml")

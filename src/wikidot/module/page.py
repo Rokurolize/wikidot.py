@@ -2305,7 +2305,8 @@ class Page:
     rating_percent : int | float | None
         Percentage value in 5-star rating system (0.0 to 1.0), or None if unavailable
     revisions_count : int
-        Number of revisions (edit history)
+        Latest revision number from ListPages ``%%revisions%%``
+        (0 for a never-edited page; verified live 2026-12-30)
     parent_fullname : str | None
         Fullname of parent page (None if no parent)
     tags : list[str]
