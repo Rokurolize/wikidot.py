@@ -18,7 +18,7 @@ else:  # pragma: no cover - Python <3.12 compatibility branch
 
 from ..common import exceptions
 from ..common.logger import logger
-from ..connector.ajax import AjaxModuleConnectorConfig, _local_url, _validate_amc_request_bodies
+from ..connector.ajax import AjaxModuleConnectorConfig, _local_url, _validate_amc_request_bodies, require_body
 from ..util.http import sync_get_with_retry
 from ..util.parser import odate as odate_parser
 from ..util.parser import user as user_parser
@@ -753,6 +753,81 @@ class SitePagesAccessor:
         """
         query = SearchPagesQuery(**kwargs)
         return PageCollection.search_pages(self.site, query)
+
+    #: SearchPagesQuery fields that select pages. Ordering, pagination and
+    #: layout fields do not affect a count and are not sent.
+    _COUNT_FIELDS = frozenset(
+        {
+            "pagetype",
+            "category",
+            "tags",
+            "parent",
+            "link_to",
+            "created_at",
+            "updated_at",
+            "created_by",
+            "rating",
+            "votes",
+            "name",
+            "fullname",
+            "range",
+        }
+    )
+
+    def count(self, **kwargs: Unpack[SearchPagesQueryParams]) -> int:
+        """
+        Count pages within a site matching search conditions
+
+        Receives the same keyword arguments as `search()`, converts them to
+        a SearchPagesQuery object, and asks Wikidot's CountPagesModule for
+        the number of matching pages without retrieving the pages
+        themselves. Only the page-selecting fields are sent; ordering,
+        pagination and layout fields are ignored because they do not
+        affect the count.
+
+        Parameters
+        ----------
+        **kwargs : Unpack[SearchPagesQueryParams]
+            Search condition keyword arguments. See SearchPagesQueryParams
+            for details.
+
+        Returns
+        -------
+        int
+            Number of pages matching the conditions
+
+        Raises
+        ------
+        NoElementException
+            When the count cannot be parsed from the response body
+
+        Notes
+        -----
+        Verified live on 2026-12-30 against sandbox-for-codex.wikidot.com:
+        ``list/CountPagesModule`` with ``module_body="%%count%%"`` renders
+        the count as the sole paragraph of ``div.list-pages-box`` and
+        honours the ListPages selection criteria (category, tags, fullname
+        and created_by were exercised; a nonexistent tag or user counts 0,
+        and ``limit`` does not cap the count). The SearchPagesQuery
+        defaults (``pagetype="*"``, ``category="*"``) count every page,
+        matching what `search()` would return.
+        """
+        query = SearchPagesQuery(**kwargs)
+        criteria = {key: value for key, value in query.as_dict().items() if key in self._COUNT_FIELDS}
+        body: dict[str, Any] = {
+            "moduleName": "list/CountPagesModule",
+            "module_body": "%%count%%",
+            **criteria,
+        }
+        response = self.site.amc_request([body])[0]
+        html = BeautifulSoup(require_body(response, "list/CountPagesModule"), "lxml")
+        count_elem = html.select_one("div.list-pages-box p")
+        text = count_elem.get_text(strip=True) if count_elem is not None else ""
+        if re.fullmatch(r"[0-9]+", text) is None:
+            raise exceptions.NoElementException(
+                f"Page count is not found for site: {self.site.unix_name} (body text: {text!r})"
+            )
+        return int(text)
 
     @staticmethod
     def _normalize_required_tags(required_tags: str | list[str] | None) -> set[str]:

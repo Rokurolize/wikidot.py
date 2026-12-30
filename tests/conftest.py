@@ -690,6 +690,24 @@ def site_members_live_moderators() -> dict[str, Any]:
 
 
 @pytest.fixture
+def site_count_pages_live_all() -> dict[str, Any]:
+    """live CountPagesModule pagetype="*" category="*" response (sandbox-for-codex, 2026-12-30 capture)"""
+    return _load_json("site", "count_pages_live_all.json")
+
+
+@pytest.fixture
+def site_count_pages_live_tags_a() -> dict[str, Any]:
+    """live CountPagesModule tags="a" response (sandbox-for-codex, 2026-12-30 capture)"""
+    return _load_json("site", "count_pages_live_tags_a.json")
+
+
+@pytest.fixture
+def site_count_pages_live_zero() -> dict[str, Any]:
+    """live CountPagesModule nonexistent-tag response (sandbox-for-codex, 2026-12-30 capture)"""
+    return _load_json("site", "count_pages_live_zero.json")
+
+
+@pytest.fixture
 def site_wanted_live_default() -> dict[str, Any]:
     """live WantedPagesModule default response prefix (sandbox-for-codex, 2026-12-30 capture)"""
     return _load_json("site", "wanted_live_default_excerpt.json")
