@@ -311,6 +311,24 @@ def page_listpages_empty() -> dict[str, Any]:
 
 
 @pytest.fixture
+def page_listpages_live_parent() -> dict[str, Any]:
+    """live ListPagesレスポンス (sandbox wdp-lpv-20261230-parent, 2026-12-30 capture)"""
+    return _load_json("page", "listpages_live_parent.json")
+
+
+@pytest.fixture
+def page_listpages_live_child() -> dict[str, Any]:
+    """live ListPagesレスポンス (sandbox lpvtest:wdp-lpv-20261230-child, 2026-12-30 capture)"""
+    return _load_json("page", "listpages_live_child.json")
+
+
+@pytest.fixture
+def page_listpages_live_plain() -> dict[str, Any]:
+    """live ListPagesレスポンス (sandbox wdp-lpv-20261230-plain, 2026-12-30 capture)"""
+    return _load_json("page", "listpages_live_plain.json")
+
+
+@pytest.fixture
 def page_viewsource() -> dict[str, Any]:
     """ソース取得レスポンス"""
     return _load_json("page", "viewsource.json")
