@@ -9,7 +9,8 @@ from typing import TYPE_CHECKING, Any, Literal, Optional, cast, overload
 from urllib.parse import urlsplit
 
 import httpx
-from bs4 import BeautifulSoup, NavigableString, Tag
+from bs4 import BeautifulSoup, Tag
+from bs4.element import NavigableString
 
 if sys.version_info >= (3, 12):  # pragma: no cover - Python >=3.12 compatibility branch
     from typing import Unpack
