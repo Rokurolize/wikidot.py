@@ -26,6 +26,8 @@ from wikidot.module.client import Client
 from wikidot.module.page import Page, PageCollection
 from wikidot.module.page_source import PageSource
 from wikidot.module.site import (
+    PageCalendarMonth,
+    PageCalendarYear,
     PagePublishResult,
     PageSourceResult,
     Site,
@@ -577,6 +579,116 @@ class TestSitePagesAccessor:
 
         with pytest.raises(NoElementException, match="Page count is not found"):
             mock_site_no_http.pages.count()
+
+    def test_calendar_bare_live_shape(
+        self, mock_site_no_http: Site, site_page_calendar_live_bare: dict[str, Any]
+    ) -> None:
+        """calendar()はlive PageCalendarModule形状から年・月別件数を返す (sandbox-for-codex, 2026-12-30 capture)"""
+        mock_site_no_http.amc_request = MagicMock(return_value=[self._count_response(site_page_calendar_live_bare)])
+
+        assert mock_site_no_http.pages.calendar() == (
+            PageCalendarYear(
+                year=2026,
+                count=47537,
+                months=(
+                    PageCalendarMonth(month=12, count=17075),
+                    PageCalendarMonth(month=11, count=24431),
+                    PageCalendarMonth(month=7, count=108),
+                    PageCalendarMonth(month=6, count=26),
+                    PageCalendarMonth(month=5, count=5897),
+                ),
+            ),
+        )
+        mock_site_no_http.amc_request.assert_called_once_with([{"moduleName": "list/PageCalendarModule"}])
+
+    def test_calendar_category_star_live_shape(
+        self, mock_site_no_http: Site, site_page_calendar_live_category_star: dict[str, Any]
+    ) -> None:
+        """calendar(category="*")は全カテゴリのlive形状を返す (sandbox-for-codex, 2026-12-30 capture)"""
+        mock_site_no_http.amc_request = MagicMock(
+            return_value=[self._count_response(site_page_calendar_live_category_star)]
+        )
+
+        result = mock_site_no_http.pages.calendar(category="*")
+
+        assert result[0].count == 48397
+        assert [(m.month, m.count) for m in result[0].months] == [
+            (12, 17105),
+            (11, 24770),
+            (9, 5),
+            (8, 3),
+            (7, 162),
+            (6, 26),
+            (5, 6326),
+        ]
+        mock_site_no_http.amc_request.assert_called_once_with(
+            [{"moduleName": "list/PageCalendarModule", "category": "*"}]
+        )
+
+    def test_calendar_category_list_live_shape(
+        self, mock_site_no_http: Site, site_page_calendar_live_category_multi: dict[str, Any]
+    ) -> None:
+        """calendar(category="_default,system")はカテゴリ合算のlive形状を返す (sandbox-for-codex, 2026-12-30 capture)"""
+        mock_site_no_http.amc_request = MagicMock(
+            return_value=[self._count_response(site_page_calendar_live_category_multi)]
+        )
+
+        result = mock_site_no_http.pages.calendar(category="_default,system")
+
+        assert result[0].count == 47542
+        assert result[0].months[-1] == PageCalendarMonth(month=5, count=5902)
+
+    @pytest.mark.parametrize("category", ["", "   ", 123])
+    def test_calendar_rejects_invalid_category(self, mock_site_no_http: Site, category: Any) -> None:
+        with pytest.raises(ValueError, match="category must be a non-empty string or None"):
+            mock_site_no_http.pages.calendar(category=category)
+
+    def test_calendar_empty_box_returns_no_years(self, mock_site_no_http: Site) -> None:
+        mock_site_no_http.amc_request = MagicMock(
+            return_value=[self._count_response({"status": "ok", "body": '<div class="page-calendar-box"></div>'})]
+        )
+
+        assert mock_site_no_http.pages.calendar() == ()
+
+    def test_calendar_rejects_missing_box(self, mock_site_no_http: Site) -> None:
+        mock_site_no_http.amc_request = MagicMock(
+            return_value=[self._count_response({"status": "ok", "body": "<div></div>"})]
+        )
+
+        with pytest.raises(NoElementException, match="Page calendar is not found"):
+            mock_site_no_http.pages.calendar()
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            '<div class="page-calendar-box"><ul><li>no link</li></ul></div>',
+            '<div class="page-calendar-box"><ul><li><a href="//date/2026.12">December (1)</a></li></ul></div>',
+            '<div class="page-calendar-box"><ul><li><a href="//other">2026 (1)</a></li></ul></div>',
+            '<div class="page-calendar-box"><ul><li><a href="//date/2026">2026</a></li></ul></div>',
+        ],
+    )
+    def test_calendar_rejects_unparseable_year(self, mock_site_no_http: Site, body: str) -> None:
+        mock_site_no_http.amc_request = MagicMock(return_value=[self._count_response({"status": "ok", "body": body})])
+
+        with pytest.raises(NoElementException, match="Page calendar year is not parseable"):
+            mock_site_no_http.pages.calendar()
+
+    @pytest.mark.parametrize(
+        "month_item",
+        [
+            "<li>no link</li>",
+            '<li><a href="//date/2026">2026 (1)</a></li>',
+        ],
+    )
+    def test_calendar_rejects_unparseable_month(self, mock_site_no_http: Site, month_item: str) -> None:
+        body = (
+            '<div class="page-calendar-box"><ul><li><a href="//date/2026">2026 (1)</a>'
+            f"<ul>{month_item}</ul></li></ul></div>"
+        )
+        mock_site_no_http.amc_request = MagicMock(return_value=[self._count_response({"status": "ok", "body": body})])
+
+        with pytest.raises(NoElementException, match="Page calendar month is not parseable"):
+            mock_site_no_http.pages.calendar()
 
     def test_search_delegates_to_page_collection(self, mock_site_no_http: Site) -> None:
         expected = PageCollection(mock_site_no_http, [])

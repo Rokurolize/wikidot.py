@@ -708,6 +708,24 @@ def site_count_pages_live_zero() -> dict[str, Any]:
 
 
 @pytest.fixture
+def site_page_calendar_live_bare() -> dict[str, Any]:
+    """live PageCalendarModule bare response (sandbox-for-codex, 2026-12-30 capture)"""
+    return _load_json("site", "page_calendar_live_bare.json")
+
+
+@pytest.fixture
+def site_page_calendar_live_category_star() -> dict[str, Any]:
+    """live PageCalendarModule category="*" response (sandbox-for-codex, 2026-12-30 capture)"""
+    return _load_json("site", "page_calendar_live_category_star.json")
+
+
+@pytest.fixture
+def site_page_calendar_live_category_multi() -> dict[str, Any]:
+    """live PageCalendarModule category="_default,system" response (sandbox-for-codex, 2026-12-30 capture)"""
+    return _load_json("site", "page_calendar_live_category_multi.json")
+
+
+@pytest.fixture
 def site_wanted_live_default() -> dict[str, Any]:
     """live WantedPagesModule default response prefix (sandbox-for-codex, 2026-12-30 capture)"""
     return _load_json("site", "wanted_live_default_excerpt.json")

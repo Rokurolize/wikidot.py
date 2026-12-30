@@ -1,0 +1,10 @@
+{
+  "status": "ok",
+  "CURRENT_TIMESTAMP": 1798641690,
+  "body": "<div class=\"page-calendar-box\">\n\t\t\t<ul>\n\t\t\t\t\t<li >\n\t\t\t\t<a href=\"//date/2026\">2026 (48397)</a>\n\t\t\t\t<ul>\n\t\t\t\t\t\t\t\t\t\t\t<li >\n\t\t\t\t\t\t\t<a href=\"//date/2026.12\">December (17105)</a>\n\t\t\t\t\t\t</li>\n\t\t\t\t\t\t\t\t\t\t\t<li >\n\t\t\t\t\t\t\t<a href=\"//date/2026.11\">November (24770)</a>\n\t\t\t\t\t\t</li>\n\t\t\t\t\t\t\t\t\t\t\t<li >\n\t\t\t\t\t\t\t<a href=\"//date/2026.9\">September (5)</a>\n\t\t\t\t\t\t</li>\n\t\t\t\t\t\t\t\t\t\t\t<li >\n\t\t\t\t\t\t\t<a href=\"//date/2026.8\">August (3)</a>\n\t\t\t\t\t\t</li>\n\t\t\t\t\t\t\t\t\t\t\t<li >\n\t\t\t\t\t\t\t<a href=\"//date/2026.7\">July (162)</a>\n\t\t\t\t\t\t</li>\n\t\t\t\t\t\t\t\t\t\t\t<li >\n\t\t\t\t\t\t\t<a href=\"//date/2026.6\">June (26)</a>\n\t\t\t\t\t\t</li>\n\t\t\t\t\t\t\t\t\t\t\t<li >\n\t\t\t\t\t\t\t<a href=\"//date/2026.5\">May (6326)</a>\n\t\t\t\t\t\t</li>\n\t\t\t\t\t\t\t\t\t</ul>\n\t\t\t</li>\n\t\t\t\t</ul>\n\t</div>",
+  "jsInclude": [],
+  "cssInclude": [
+    "https://d3g0gp89917ko0.cloudfront.net/v--1e049c54eb7c/common--modules/css/list/PageCalendarModule.css"
+  ],
+  "callbackIndex": null
+}
