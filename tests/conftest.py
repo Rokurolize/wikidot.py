@@ -672,6 +672,24 @@ def site_changes_empty() -> dict[str, Any]:
 
 
 @pytest.fixture
+def site_members_live_all() -> dict[str, Any]:
+    """live MembersListModule group="" レスポンス (sandbox-for-codex, 2026-12-30 capture)"""
+    return _load_json("site", "members_live_all.json")
+
+
+@pytest.fixture
+def site_members_live_admins() -> dict[str, Any]:
+    """live MembersListModule group="admins" レスポンス (sandbox-for-codex, 2026-12-30 capture)"""
+    return _load_json("site", "members_live_admins.json")
+
+
+@pytest.fixture
+def site_members_live_moderators() -> dict[str, Any]:
+    """live MembersListModule group="moderators" レスポンス (sandbox-for-codex, 2026-12-30 capture)"""
+    return _load_json("site", "members_live_moderators.json")
+
+
+@pytest.fixture
 def site_applications() -> dict[str, Any]:
     """サイト参加申請レスポンス"""
     return _load_json("site", "applications.json")
