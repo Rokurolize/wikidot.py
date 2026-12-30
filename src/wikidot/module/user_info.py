@@ -66,6 +66,10 @@ class UserChange:
     flags : list[str]
         Change flags ("N"=new, "S"=source change, "T"=title change,
         "R"=rename, "M"=move, "F"=file, "A"=delete)
+    comment : str | None
+        Edit comment (sibling div.comments; None when empty). Live rows
+        carry the comment there, verified 2026-12-30 against
+        userinfo/UserChangesListModule on www.wikidot.com.
     """
 
     client: "Client"
@@ -76,6 +80,7 @@ class UserChange:
     revision_no: int
     changed_at: datetime
     flags: list[str]
+    comment: str | None = None
 
     def __str__(self) -> str:
         """
@@ -100,7 +105,10 @@ class RecentPost:
     Each row is `div.post#post-<id>`, with `div.long > div.head > div.title > a`
     (title/link), `div.info > span.odate` (date), `on site <a>` / `in
     discussion: <a>` text-anchored links inside `div.info`, and `div.content`
-    (post text) (measured 2026-09-28).
+    (post text) (measured 2026-09-28, re-verified 2026-12-30 against
+    userinfo/UserRecentPostsListModule on www.wikidot.com: 20 posts on
+    page 1 and 14 on page 2, every row carrying site and thread links in
+    this shape, including page-comment discussions).
 
     Attributes
     ----------
@@ -252,6 +260,11 @@ def _parse_change(client: "Client", item: Tag) -> UserChange:
     if rev_elem is None:
         raise exceptions.NoElementException("Revision number element is not found.")
 
+    comment_elem = item.select_one("div.comments")
+    comment = comment_elem.get_text().strip() if comment_elem else None
+    if comment == "":
+        comment = None
+
     return UserChange(
         client=client,
         site_title=site_elem.get_text().strip() if site_elem else "",
@@ -261,6 +274,7 @@ def _parse_change(client: "Client", item: Tag) -> UserChange:
         revision_no=_parse_revision_no(rev_elem.get_text()),
         changed_at=odate_parser(odate_elem),
         flags=[span.get_text().strip() for span in item.select("td.flags span.spantip")],
+        comment=comment,
     )
 
 

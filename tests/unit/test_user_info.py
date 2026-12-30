@@ -405,3 +405,122 @@ class TestUserGetSiteEntries:
 
         with pytest.raises(NoElementException, match="Site link is not found."):
             user.get_member_of()
+
+
+class TestUserInfoLiveShapes:
+    """Live userinfo shapes captured 2026-12-30 from www.wikidot.com.
+
+    Fixtures are verbatim AMC response bodies (posts: pager plus the first
+    two rows of page 1) for sandbox account A, read through the reference
+    repo's sandbox harness. The full capture held 20 posts on page 1 and 14
+    on page 2, and 1,000 change rows at perpage=1000, all parsing with
+    site/thread links and comments present.
+    """
+
+    def test_changes_live_shape_includes_comment(self, mock_client, user, load_json_fixture):
+        mock_client.amc_client.request.side_effect = _mock_responses(
+            load_json_fixture("user", "changes_live_perpage5.json"),
+        )
+
+        changes = user.get_changes(limit=5)
+
+        body = _request_bodies(mock_client)[0]
+        assert body == {
+            "moduleName": "userinfo/UserChangesListModule",
+            "page": 1,
+            "perpage": 5,
+            "userId": 8823243,
+        }
+        assert len(changes) == 5
+        first = changes[0]
+        assert first.site_title == "Sandbox For Codex"
+        assert first.site_url == "https://sandbox-for-codex.wikidot.com"
+        assert first.page_fullname == "wpr-bh-ift434-02"
+        assert first.page_title == "refcorr434-iftags-spec-untagged"
+        assert first.revision_no == 0
+        assert first.flags == ["N"]
+        assert first.comment == "automated parity capture"
+        assert changes[1].revision_no == 1
+        assert changes[1].flags == []
+        assert changes[1].comment == "Added tags: alpha, beta, delta_2, gamma-1."
+
+    def test_change_with_empty_comment_is_none(self, mock_client, user):
+        """Live rows always carry a sibling div.comments; empty text maps to None."""
+        mock_client.amc_client.request.side_effect = _mock_responses(
+            {
+                "body": '<div class="changes-list-item"><table><tr>'
+                '<td class="site"><a href="https://example.wikidot.com">Example</a></td>'
+                '<td class="title"><a href="https://example.wikidot.com/page">Page</a></td>'
+                '<td class="mod-date"><span class="odate time_1798637995">30 Dec 2026 13:39</span></td>'
+                '<td class="revision-no">(rev. 2)</td>'
+                '<td class="flags"></td>'
+                '</tr></table><div class="comments"></div></div>'
+            },
+        )
+
+        changes = user.get_changes()
+
+        assert len(changes) == 1
+        assert changes[0].comment is None
+
+    def test_posts_live_shape(self, mock_client, user, load_json_fixture):
+        mock_client.amc_client.request.side_effect = _mock_responses(
+            load_json_fixture("user", "posts_live_p1_excerpt.json"),
+        )
+
+        posts = user.get_posts(limit=2)
+
+        assert len(posts) == 2
+        comment_post, forum_post = posts
+        assert comment_post.post_id == 9316575
+        assert comment_post.title == "LPV comment"
+        assert comment_post.url == (
+            "https://sandbox-for-codex.wikidot.com/wdp-lpv-20261230-parent/comments/show#post-9316575"
+        )
+        assert comment_post.content == "A comment for ListPages capture."
+        assert comment_post.site_title == "Sandbox For Codex"
+        assert comment_post.site_url == "https://sandbox-for-codex.wikidot.com"
+        assert comment_post.thread_title == "WDP LPV Parent"
+        assert comment_post.thread_url == "https://sandbox-for-codex.wikidot.com/wdp-lpv-20261230-parent/comments/show"
+        assert forum_post.post_id == 9295313
+        assert forum_post.site_title == "Codex Wire Verify 20261222"
+        assert forum_post.thread_title == "Wire verify thread"
+        assert forum_post.thread_url == "https://sandbox-for-codex2.wikidot.com/forum/t-18572334/wire-verify-thread"
+
+    def test_profile_live_shape(self, mock_client, user, load_json_fixture):
+        mock_client.amc_client.request.side_effect = _mock_responses(
+            load_json_fixture("user", "profile_live.json"),
+        )
+
+        profile = user.get_profile()
+
+        assert profile.fields == {"Wikidot user since": "24 Dec 2023 04:27", "Account type": "free"}
+        assert profile.account_type == "free"
+        assert profile.member_since is not None
+        assert profile.real_name is None
+        assert profile.website is None
+        assert profile.karma_level is None
+
+    def test_member_and_admin_of_live_shape(self, mock_client, user, load_json_fixture):
+        mock_client.amc_client.request.side_effect = _mock_responses(
+            load_json_fixture("user", "member_of_live.json"),
+            load_json_fixture("user", "admin_of_live.json"),
+        )
+
+        member_of = user.get_member_of()
+        admin_of = user.get_admin_of()
+
+        assert [entry.title for entry in member_of] == [entry.title for entry in admin_of]
+        assert member_of[0].title == "Codex Wire Verify 20261222"
+        assert member_of[0].url == "https://sandbox-for-codex2.wikidot.com"
+        assert member_of[0].subtitle == "run-owned wire verification"
+        assert member_of[0].description is None
+        assert member_of[3].title == "Sandbox For Codex"
+        assert member_of[3].subtitle is None
+
+    def test_moderator_of_live_shape_is_empty(self, mock_client, user, load_json_fixture):
+        mock_client.amc_client.request.side_effect = _mock_responses(
+            load_json_fixture("user", "moderator_of_live.json"),
+        )
+
+        assert user.get_moderator_of() == []
