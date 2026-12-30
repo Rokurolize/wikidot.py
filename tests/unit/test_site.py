@@ -521,6 +521,63 @@ class TestSitePagesAccessor:
         assert [query.category for query in search_calls] == ["_default", "_default", "_default"]
         assert [query.tags for query in search_calls] == ["scp", "scp", "scp"]
 
+    @staticmethod
+    def _count_response(data: dict[str, Any]) -> MagicMock:
+        response = MagicMock()
+        response.json.return_value = data
+        return response
+
+    def test_count_all_pages_live_shape(
+        self, mock_site_no_http: Site, site_count_pages_live_all: dict[str, Any]
+    ) -> None:
+        """count()はlive CountPagesModule形状から全ページ数を返す (sandbox-for-codex, 2026-12-30 capture)"""
+        mock_site_no_http.amc_request = MagicMock(return_value=[self._count_response(site_count_pages_live_all)])
+
+        assert mock_site_no_http.pages.count() == 48453
+        mock_site_no_http.amc_request.assert_called_once_with(
+            [
+                {
+                    "moduleName": "list/CountPagesModule",
+                    "module_body": "%%count%%",
+                    "pagetype": "*",
+                    "category": "*",
+                }
+            ]
+        )
+
+    def test_count_with_tags_live_shape(
+        self, mock_site_no_http: Site, site_count_pages_live_tags_a: dict[str, Any]
+    ) -> None:
+        """count(tags=...)は選択条件だけを送り、live形状の件数を返す (sandbox-for-codex, 2026-12-30 capture)"""
+        mock_site_no_http.amc_request = MagicMock(return_value=[self._count_response(site_count_pages_live_tags_a)])
+
+        assert mock_site_no_http.pages.count(tags=["a"], limit=1, order="title asc") == 6
+        mock_site_no_http.amc_request.assert_called_once_with(
+            [
+                {
+                    "moduleName": "list/CountPagesModule",
+                    "module_body": "%%count%%",
+                    "pagetype": "*",
+                    "category": "*",
+                    "tags": "a",
+                }
+            ]
+        )
+
+    def test_count_zero_live_shape(self, mock_site_no_http: Site, site_count_pages_live_zero: dict[str, Any]) -> None:
+        """存在しないタグのcountは0を返す (sandbox-for-codex, 2026-12-30 capture)"""
+        mock_site_no_http.amc_request = MagicMock(return_value=[self._count_response(site_count_pages_live_zero)])
+
+        assert mock_site_no_http.pages.count(tags="zzz-no-such-tag-xyz") == 0
+
+    def test_count_rejects_unparseable_body(self, mock_site_no_http: Site) -> None:
+        mock_site_no_http.amc_request = MagicMock(
+            return_value=[self._count_response({"status": "ok", "body": '<div class="list-pages-box"></div>'})]
+        )
+
+        with pytest.raises(NoElementException, match="Page count is not found"):
+            mock_site_no_http.pages.count()
+
     def test_search_delegates_to_page_collection(self, mock_site_no_http: Site) -> None:
         expected = PageCollection(mock_site_no_http, [])
 
