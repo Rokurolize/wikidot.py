@@ -14,6 +14,7 @@ from ..connector.ajax import (
 )
 from .async_helper import run_coroutine
 from .http import (
+    _calculate_retry_delay,
     _is_retryable_status,
     _validate_non_negative_number_option,
     _validate_positive_int_option,
@@ -192,13 +193,13 @@ class RequestUtil:
                         response.raise_for_status()
                         return response
                     except httpx.HTTPStatusError as e:
-                        # Don't retry 4xx errors - they are client errors that won't change on retry
                         if not _is_retryable_status(e.response.status_code):
                             raise
                         if attempt >= attempt_limit - 1:
                             raise
-                        backoff = calculate_backoff(
-                            attempt + 1,
+                        backoff = _calculate_retry_delay(
+                            attempt,
+                            e.response,
                             retry_interval,
                             backoff_factor,
                             max_backoff,
@@ -231,13 +232,13 @@ class RequestUtil:
                         response.raise_for_status()
                         return response
                     except httpx.HTTPStatusError as e:
-                        # Don't retry 4xx errors - they are client errors that won't change on retry
                         if not _is_retryable_status(e.response.status_code):
                             raise
                         if attempt >= attempt_limit - 1:
                             raise
-                        backoff = calculate_backoff(
-                            attempt + 1,
+                        backoff = _calculate_retry_delay(
+                            attempt,
+                            e.response,
                             retry_interval,
                             backoff_factor,
                             max_backoff,

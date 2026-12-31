@@ -3,14 +3,56 @@
 import asyncio
 import math
 import random
+import re
 import time
+from datetime import UTC
+from email.utils import parsedate_to_datetime
 
 import httpx
 
 
 def _is_retryable_status(status_code: int) -> bool:
-    """Check if HTTP status code is retryable (5xx server errors)."""
-    return 500 <= status_code < 600
+    """Check if HTTP status code is retryable (429 rate limit or 5xx server errors)."""
+    return status_code == 429 or 500 <= status_code < 600
+
+
+def _parse_retry_after(value: object) -> float | None:
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    if re.fullmatch(r"[0-9]+", text) is not None:
+        seconds = float(text)
+        if not math.isfinite(seconds):
+            return None
+        return seconds
+    try:
+        parsed = parsedate_to_datetime(text)
+    except (TypeError, ValueError):
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    return max(0.0, parsed.timestamp() - time.time())
+
+
+def _calculate_retry_delay(
+    attempt: int,
+    response: httpx.Response,
+    retry_interval: float,
+    backoff_factor: float,
+    max_backoff: float,
+) -> float:
+    backoff = calculate_backoff(
+        attempt + 1,
+        retry_interval,
+        backoff_factor,
+        max_backoff,
+    )
+    retry_after = _parse_retry_after(response.headers.get("Retry-After"))
+    if retry_after is None:
+        return backoff
+    return max(backoff, retry_after)
 
 
 def _validate_bool_option(field: str, value: object) -> bool:
@@ -189,13 +231,13 @@ async def async_get_with_retry(
                 response.raise_for_status()
                 return response
         except httpx.HTTPStatusError as e:
-            # Don't retry 4xx errors - they are client errors that won't change on retry
             if not _is_retryable_status(e.response.status_code):
                 raise
             if attempt >= attempt_limit - 1:
                 raise
-            backoff = calculate_backoff(
-                attempt + 1,
+            backoff = _calculate_retry_delay(
+                attempt,
+                e.response,
                 retry_interval,
                 backoff_factor,
                 max_backoff,
@@ -286,8 +328,9 @@ def sync_get_with_retry(
             if raise_for_status:
                 response.raise_for_status()
             elif _is_retryable_status(response.status_code) and attempt < attempt_limit - 1:
-                backoff = calculate_backoff(
-                    attempt + 1,
+                backoff = _calculate_retry_delay(
+                    attempt,
+                    response,
                     retry_interval,
                     backoff_factor,
                     max_backoff,
@@ -297,13 +340,13 @@ def sync_get_with_retry(
                 continue
             return response
         except httpx.HTTPStatusError as e:
-            # Don't retry 4xx errors - they are client errors that won't change on retry
             if not _is_retryable_status(e.response.status_code):
                 raise
             if attempt >= attempt_limit - 1:
                 raise
-            backoff = calculate_backoff(
-                attempt + 1,
+            backoff = _calculate_retry_delay(
+                attempt,
+                e.response,
                 retry_interval,
                 backoff_factor,
                 max_backoff,
@@ -393,8 +436,9 @@ def sync_post_with_retry(
             if raise_for_status:
                 response.raise_for_status()
             elif _is_retryable_status(response.status_code) and attempt < attempt_limit - 1:
-                backoff = calculate_backoff(
-                    attempt + 1,
+                backoff = _calculate_retry_delay(
+                    attempt,
+                    response,
                     retry_interval,
                     backoff_factor,
                     max_backoff,
@@ -404,13 +448,13 @@ def sync_post_with_retry(
                 continue
             return response
         except httpx.HTTPStatusError as e:
-            # Don't retry 4xx errors - they are client errors that won't change on retry
             if not _is_retryable_status(e.response.status_code):
                 raise
             if attempt >= attempt_limit - 1:
                 raise
-            backoff = calculate_backoff(
-                attempt + 1,
+            backoff = _calculate_retry_delay(
+                attempt,
+                e.response,
                 retry_interval,
                 backoff_factor,
                 max_backoff,

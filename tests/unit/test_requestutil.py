@@ -534,6 +534,23 @@ class TestRequestUtilGet:
         assert len(results) == 1
         assert _assert_response(results[0]).status_code == 200
 
+    def test_get_retry_on_429_honors_retry_after(self, httpx_mock, monkeypatch):
+        sleeps = []
+
+        async def fake_sleep(delay):
+            sleeps.append(delay)
+
+        monkeypatch.setattr("wikidot.util.requestutil.asyncio.sleep", fake_sleep)
+        httpx_mock.add_response(url="https://example.com/test", status_code=429, headers={"Retry-After": "3"})
+        httpx_mock.add_response(url="https://example.com/test", status_code=200)
+        mock_client = _mock_client()
+
+        results = RequestUtil.request(mock_client, "GET", ["https://example.com/test"])
+
+        assert len(results) == 1
+        assert _assert_response(results[0]).status_code == 200
+        assert sleeps == [3.0]
+
     def test_get_no_retry_on_4xx(self, httpx_mock):
         """GET 4xxエラーはリトライしない"""
         httpx_mock.add_response(url="https://example.com/test", status_code=404)

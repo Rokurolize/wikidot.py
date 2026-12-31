@@ -325,6 +325,7 @@ class TestPageCollectionInit:
         assert collection.site is None
         assert len(collection) == 0
         assert collection.get_page_ids() is collection
+        assert collection.get_page_contents() is collection
         assert collection.get_page_sources() is collection
         assert collection.get_page_revisions() is collection
         assert collection.get_page_votes() is collection
@@ -1597,6 +1598,7 @@ class TestPageCollectionAcquire:
         "method_name",
         [
             "get_page_ids",
+            "get_page_contents",
             "get_page_sources",
             "get_page_revisions",
             "get_page_votes",
@@ -1690,6 +1692,17 @@ class TestPageCollectionAcquire:
     @staticmethod
     def _page_id_metadata(fullname: str, page_id: int | str) -> str:
         return f"WIKIREQUEST.info.pageUnixName = {json.dumps(fullname)};\nWIKIREQUEST.info.pageId = {page_id};"
+
+    @staticmethod
+    def _full_page_content(fullname: str, page_id: int | str, content: str) -> str:
+        return (
+            "<html><body><script>"
+            f"WIKIREQUEST.info.pageUnixName = {json.dumps(fullname)};\n"
+            f"WIKIREQUEST.info.pageId = {page_id};"
+            '</script><div id="page-content">'
+            f"{content}"
+            "</div></body></html>"
+        )
 
     @staticmethod
     def _assert_batched_page_id_request(request: MagicMock) -> None:
@@ -1952,6 +1965,196 @@ class TestPageCollectionAcquire:
             collection.get_page_ids()
 
         assert mock_page_no_http._id is None
+
+    def test_acquire_contents_single_get_extracts_identity_and_html(
+        self, monkeypatch: pytest.MonkeyPatch, mock_site_no_http: Site, mock_page_no_http: Page
+    ) -> None:
+        collection = PageCollection(mock_site_no_http, [mock_page_no_http])
+        response = httpx.Response(
+            200,
+            text=self._full_page_content("test-page", 333, "<p>Hello <strong>world</strong></p>"),
+        )
+        request = MagicMock(return_value=[response])
+        monkeypatch.setattr("wikidot.module.page.RequestUtil.request", request)
+
+        result = collection.get_page_contents()
+
+        assert result is collection
+        request.assert_called_once()
+        assert request.call_args.args[0] is mock_site_no_http.client
+        assert request.call_args.args[1] == "GET"
+        assert request.call_args.args[2] == ["https://test-site.wikidot.com/test-page"]
+        assert mock_page_no_http._id == 333
+        assert mock_page_no_http.id == 333
+        assert mock_page_no_http._html == "<p>Hello <strong>world</strong></p>"
+        assert mock_page_no_http.html == "<p>Hello <strong>world</strong></p>"
+
+    def test_acquire_contents_then_sources_reuses_identity_without_duplicate_get(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        mock_site_no_http: Site,
+        mock_page_no_http: Page,
+        page_viewsource: dict[str, Any],
+    ) -> None:
+        collection = PageCollection(mock_site_no_http, [mock_page_no_http])
+        response = httpx.Response(200, text=self._full_page_content("test-page", 333, "<p>Rendered</p>"))
+        request = MagicMock(return_value=[response])
+        monkeypatch.setattr("wikidot.module.page.RequestUtil.request", request)
+        mock_site_no_http.amc_request = MagicMock()
+        mock_site_no_http.amc_request_with_retry = MagicMock(return_value=(self._json_response(page_viewsource),))
+
+        collection.get_page_contents()
+        collection.get_page_sources()
+
+        request.assert_called_once()
+        assert request.call_args.args[2] == ["https://test-site.wikidot.com/test-page"]
+        request_body = mock_site_no_http.amc_request_with_retry.call_args.args[0]
+        assert [body["page_id"] for body in request_body] == [333]
+        assert mock_page_no_http._source is not None
+        assert mock_page_no_http._html == "<p>Rendered</p>"
+
+    def test_page_html_property_fetches_identity_and_html_in_single_get(
+        self, monkeypatch: pytest.MonkeyPatch, mock_site_no_http: Site, mock_page_no_http: Page
+    ) -> None:
+        response = httpx.Response(200, text=self._full_page_content("test-page", 333, "<p>Lazy</p>"))
+        request = MagicMock(return_value=[response])
+        monkeypatch.setattr("wikidot.module.page.RequestUtil.request", request)
+
+        html = mock_page_no_http.html
+
+        assert html == "<p>Lazy</p>"
+        assert mock_page_no_http._id == 333
+        request.assert_called_once()
+        assert request.call_args.args[2] == ["https://test-site.wikidot.com/test-page"]
+
+    def test_page_html_property_raises_when_acquisition_leaves_html_missing(
+        self, monkeypatch: pytest.MonkeyPatch, mock_page_no_http: Page
+    ) -> None:
+        monkeypatch.setattr(PageCollection, "get_page_contents", lambda self: self)
+
+        with pytest.raises(
+            exceptions.NotFoundException,
+            match="Cannot find rendered page content for site: test-site, page: test-page",
+        ):
+            _ = mock_page_no_http.html
+
+    def test_acquire_contents_deduplicates_duplicate_page_urls(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        mock_site_no_http: Site,
+        mock_page_no_http: Page,
+    ) -> None:
+        duplicate_page = self._other_page(mock_site_no_http, mock_page_no_http)
+        duplicate_page.fullname = mock_page_no_http.fullname
+        duplicate_page.name = mock_page_no_http.name
+        duplicate_page.category = mock_page_no_http.category
+        collection = PageCollection(mock_site_no_http, [mock_page_no_http, duplicate_page])
+        response = httpx.Response(200, text=self._full_page_content("test-page", 333, "<p>Shared</p>"))
+        request = MagicMock(return_value=[response])
+        monkeypatch.setattr("wikidot.module.page.RequestUtil.request", request)
+
+        collection.get_page_contents()
+
+        request.assert_called_once()
+        assert request.call_args.args[2] == ["https://test-site.wikidot.com/test-page"]
+        assert mock_page_no_http._id == 333
+        assert duplicate_page._id == 333
+        assert mock_page_no_http._html == "<p>Shared</p>"
+        assert duplicate_page._html == "<p>Shared</p>"
+
+    def test_acquire_contents_skips_already_acquired_pages(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        mock_site_no_http: Site,
+        mock_page_no_http: Page,
+    ) -> None:
+        mock_page_no_http._html = "<p>Cached</p>"
+        collection = PageCollection(mock_site_no_http, [mock_page_no_http])
+        request = MagicMock()
+        monkeypatch.setattr("wikidot.module.page.RequestUtil.request", request)
+
+        result = collection.get_page_contents()
+
+        assert result is collection
+        request.assert_not_called()
+        assert mock_page_no_http._id is None
+        assert mock_page_no_http.html == "<p>Cached</p>"
+
+    def test_acquire_contents_unexpected_response_type_includes_page_context(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        mock_site_no_http: Site,
+        mock_page_no_http: Page,
+    ) -> None:
+        collection = PageCollection(mock_site_no_http, [mock_page_no_http])
+        request = MagicMock(return_value=[exceptions.UnexpectedException("transient failure")])
+        monkeypatch.setattr("wikidot.module.page.RequestUtil.request", request)
+
+        with pytest.raises(
+            exceptions.UnexpectedException,
+            match="Unexpected response type for site: test-site, page: test-page",
+        ):
+            collection.get_page_contents()
+
+        assert mock_page_no_http._id is None
+        assert mock_page_no_http._html is None
+
+    def test_acquire_contents_missing_page_content_fails_without_mutation(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        mock_site_no_http: Site,
+        mock_page_no_http: Page,
+    ) -> None:
+        collection = PageCollection(mock_site_no_http, [mock_page_no_http])
+        text = (
+            f"WIKIREQUEST.info.pageUnixName = {json.dumps('test-page')};\n"
+            "WIKIREQUEST.info.pageId = 333;\n"
+            '<div id="other-content">missing</div>'
+        )
+        request = MagicMock(return_value=[httpx.Response(200, text=text)])
+        monkeypatch.setattr("wikidot.module.page.RequestUtil.request", request)
+
+        with pytest.raises(
+            exceptions.NoElementException,
+            match="Cannot find page content for site: test-site, page: test-page",
+        ):
+            collection.get_page_contents()
+
+        assert mock_page_no_http._id is None
+        assert mock_page_no_http._html is None
+
+    def test_acquire_contents_batch_mismatch_leaves_all_pages_unmutated(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        mock_site_no_http: Site,
+        mock_page_no_http: Page,
+    ) -> None:
+        other_page = self._other_page(mock_site_no_http, mock_page_no_http)
+        collection = PageCollection(mock_site_no_http, [mock_page_no_http, other_page])
+        responses = [
+            httpx.Response(200, text=self._full_page_content("test-page", 111, "<p>First</p>")),
+            httpx.Response(
+                200,
+                text=(
+                    f"WIKIREQUEST.info.pageUnixName = {json.dumps('other-page')};\n"
+                    "WIKIREQUEST.info.pageId = 222;\n"
+                    "<div>missing content wrapper</div>"
+                ),
+            ),
+        ]
+        request = MagicMock(return_value=responses)
+        monkeypatch.setattr("wikidot.module.page.RequestUtil.request", request)
+
+        with pytest.raises(
+            exceptions.NoElementException,
+            match="Cannot find page content for site: test-site, page: other-page",
+        ):
+            collection.get_page_contents()
+
+        assert mock_page_no_http._id is None
+        assert mock_page_no_http._html is None
+        assert other_page._id is None
+        assert other_page._html is None
 
     def test_acquire_sources_success(
         self, mock_site_no_http: Site, mock_page_with_id: Page, page_viewsource: dict[str, Any]

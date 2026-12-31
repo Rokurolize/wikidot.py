@@ -55,6 +55,7 @@ def _page(mock_site_no_http: Any, **overrides: Any) -> Page:
         "commented_at": None,
         "_id": None,
         "_source": None,
+        "_html": None,
         "_revisions": None,
         "_votes": None,
         "_metas": None,
@@ -87,6 +88,7 @@ def _page(mock_site_no_http: Any, **overrides: Any) -> Page:
         commented_at=values["commented_at"],
         _id=values["_id"],
         _source=values["_source"],
+        _html=values["_html"],
         _revisions=values["_revisions"],
         _votes=values["_votes"],
         _metas=values["_metas"],
@@ -449,6 +451,19 @@ class TestPageInit:
     def test_init_rejects_malformed_optional_source(self, mock_site_no_http: Any, source: Any) -> None:
         with pytest.raises(ValueError, match="page.source must be PageSource"):
             _page(mock_site_no_http, _source=source)
+
+    @pytest.mark.parametrize("html", [None, "", "<p>cached</p>"])
+    def test_init_accepts_valid_optional_html(self, mock_site_no_http: Any, html: str | None) -> None:
+        page = _page(mock_site_no_http, _html=html)
+
+        assert page._html == html
+        if html is not None:
+            assert page.html == html
+
+    @pytest.mark.parametrize("html", [True, 123, ["<p>cached</p>"], object()])
+    def test_init_rejects_malformed_optional_html(self, mock_site_no_http: Any, html: Any) -> None:
+        with pytest.raises(ValueError, match=r"page\.html must be a string or None"):
+            _page(mock_site_no_http, _html=html)
 
     def test_init_rejects_source_cache_from_different_page(self, mock_site_no_http: Any) -> None:
         source_owner = _page(mock_site_no_http, fullname="other-page", name="other-page")

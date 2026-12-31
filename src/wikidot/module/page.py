@@ -217,6 +217,14 @@ def _validate_optional_page_source_object(value: object) -> PageSource | None:
     return _validate_page_source_object(value)
 
 
+def _validate_optional_page_html(value: object) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError("page.html must be a string or None")
+    return value
+
+
 def _validate_page_revision_entries(revisions: list[object] | PageRevisionCollection) -> None:
     if any(not isinstance(revision, PageRevision) for revision in revisions):
         raise ValueError("page.revisions list entries must be PageRevision")
@@ -1607,6 +1615,105 @@ class PageCollection(list["Page"]):
         return PageCollection(site, pages)
 
     @staticmethod
+    def _parse_page_identity(site: "Site", requested_fullname: str, source: str) -> int:
+        id_match = re.search(r"WIKIREQUEST\.info\.pageId\s*=\s*([^;]*);", source)
+        if id_match is None:
+            raise exceptions.NotFoundException(
+                f"Cannot find page id for site: {site.unix_name}, page: {requested_fullname}"
+            )
+        page_id_text = id_match.group(1).strip()
+        if re.fullmatch(r"[0-9]+", page_id_text) is None:
+            raise exceptions.NoElementException(
+                f"Page ID is malformed for site: {site.unix_name}, page: {requested_fullname} "
+                f"(field=page_id, value={page_id_text})"
+            )
+        try:
+            page_id = int(page_id_text)
+        except ValueError as exc:
+            raise exceptions.NoElementException(
+                f"Page ID is malformed for site: {site.unix_name}, page: {requested_fullname} "
+                f"(field=page_id, value={page_id_text})"
+            ) from exc
+
+        identity_match = re.search(
+            r'WIKIREQUEST\.info\.pageUnixName\s*=\s*("(?:\\.|[^"\\])*")\s*;',
+            source,
+        )
+        if identity_match is None:
+            if re.search(r"WIKIREQUEST\.info\.pageUnixName\s*=", source):
+                raise exceptions.NoElementException(
+                    f"Page identity is malformed for site: {site.unix_name}, page: {requested_fullname} "
+                    "(field=pageUnixName)"
+                )
+            raise exceptions.NotFoundException(
+                f"Cannot verify page identity for site: {site.unix_name}, page: {requested_fullname}"
+            )
+        try:
+            resolved_fullname = json.loads(identity_match.group(1))
+        except (json.JSONDecodeError, TypeError) as exc:
+            raise exceptions.NoElementException(
+                f"Page identity is malformed for site: {site.unix_name}, page: {requested_fullname} "
+                "(field=pageUnixName)"
+            ) from exc
+        if not isinstance(resolved_fullname, str):  # pragma: no cover - the regex only accepts JSON strings
+            raise exceptions.NoElementException(
+                f"Page identity is malformed for site: {site.unix_name}, page: {requested_fullname} "
+                "(field=pageUnixName)"
+            )
+        if resolved_fullname != requested_fullname:
+            raise exceptions.NotFoundException(
+                f"Resolved page identity does not match request for site: {site.unix_name}, "
+                f"page: {requested_fullname} (resolved={resolved_fullname})"
+            )
+        return page_id
+
+    @staticmethod
+    def _parse_page_content_html(site: "Site", requested_fullname: str, source: str) -> str:
+        soup = BeautifulSoup(source, "lxml")
+        content = soup.select_one("#page-content")
+        if content is None:
+            raise exceptions.NoElementException(
+                f"Cannot find page content for site: {site.unix_name}, page: {requested_fullname}"
+            )
+        return content.decode_contents()
+
+    @staticmethod
+    def _acquire_page_contents(site: "Site", pages: list["Page"]) -> list["Page"]:
+        pages = _validate_pages(pages)
+        target_pages = [page for page in pages if page._html is None]
+        if len(target_pages) == 0:
+            return pages
+
+        target_pages_by_url: dict[str, list[Page]] = {}
+        for page in target_pages:
+            target_pages_by_url.setdefault(page.get_url(), []).append(page)
+
+        request_urls = list(target_pages_by_url)
+        responses = RequestUtil.request(site.client, "GET", request_urls)
+
+        resolved_by_url: dict[str, tuple[int, str]] = {}
+        for index, response in enumerate(responses):
+            request_url = request_urls[index]
+            target_pages_for_url = target_pages_by_url[request_url]
+            requested_fullname = target_pages_for_url[0].fullname
+            if not isinstance(response, httpx.Response):
+                raise exceptions.UnexpectedException(
+                    f"Unexpected response type for site: {site.unix_name}, "
+                    f"page: {requested_fullname}, type: {type(response)}"
+                )
+            source = response.text
+            page_id = PageCollection._parse_page_identity(site, requested_fullname, source)
+            page_html = PageCollection._parse_page_content_html(site, requested_fullname, source)
+            resolved_by_url[request_url] = (page_id, page_html)
+
+        for request_url, (page_id, page_html) in resolved_by_url.items():
+            for page in target_pages_by_url[request_url]:
+                page.id = page_id
+                page._html = page_html
+
+        return pages
+
+    @staticmethod
     def _acquire_page_ids(site: "Site", pages: list["Page"]) -> list["Page"]:
         """
         Internal method to retrieve page IDs
@@ -1667,7 +1774,6 @@ class PageCollection(list["Page"]):
 
         resolved_ids_by_url: dict[str, int] = {}
 
-        # pageIdは、それと同じWIKIREQUESTが要求したページを表すと確認できた場合にだけ採用する。
         for index, response in enumerate(responses):
             target_pages_for_url = target_pages_by_url[request_urls[index]]
             requested_fullname = target_pages_for_url[0].fullname
@@ -1676,57 +1782,7 @@ class PageCollection(list["Page"]):
                     f"Unexpected response type for site: {site.unix_name}, "
                     f"page: {requested_fullname}, type: {type(response)}"
                 )
-            source = response.text
-
-            id_match = re.search(r"WIKIREQUEST\.info\.pageId\s*=\s*([^;]*);", source)
-            if id_match is None:
-                raise exceptions.NotFoundException(
-                    f"Cannot find page id for site: {site.unix_name}, page: {requested_fullname}"
-                )
-            page_id_text = id_match.group(1).strip()
-            if re.fullmatch(r"[0-9]+", page_id_text) is None:
-                raise exceptions.NoElementException(
-                    f"Page ID is malformed for site: {site.unix_name}, page: {requested_fullname} "
-                    f"(field=page_id, value={page_id_text})"
-                )
-            try:
-                page_id = int(page_id_text)
-            except ValueError as exc:
-                raise exceptions.NoElementException(
-                    f"Page ID is malformed for site: {site.unix_name}, page: {requested_fullname} "
-                    f"(field=page_id, value={page_id_text})"
-                ) from exc
-
-            identity_match = re.search(
-                r'WIKIREQUEST\.info\.pageUnixName\s*=\s*("(?:\\.|[^"\\])*")\s*;',
-                source,
-            )
-            if identity_match is None:
-                if re.search(r"WIKIREQUEST\.info\.pageUnixName\s*=", source):
-                    raise exceptions.NoElementException(
-                        f"Page identity is malformed for site: {site.unix_name}, page: {requested_fullname} "
-                        "(field=pageUnixName)"
-                    )
-                raise exceptions.NotFoundException(
-                    f"Cannot verify page identity for site: {site.unix_name}, page: {requested_fullname}"
-                )
-            try:
-                resolved_fullname = json.loads(identity_match.group(1))
-            except (json.JSONDecodeError, TypeError) as exc:
-                raise exceptions.NoElementException(
-                    f"Page identity is malformed for site: {site.unix_name}, page: {requested_fullname} "
-                    "(field=pageUnixName)"
-                ) from exc
-            if not isinstance(resolved_fullname, str):  # pragma: no cover - the regex only accepts JSON strings
-                raise exceptions.NoElementException(
-                    f"Page identity is malformed for site: {site.unix_name}, page: {requested_fullname} "
-                    "(field=pageUnixName)"
-                )
-            if resolved_fullname != requested_fullname:
-                raise exceptions.NotFoundException(
-                    f"Resolved page identity does not match request for site: {site.unix_name}, "
-                    f"page: {requested_fullname} (resolved={resolved_fullname})"
-                )
+            page_id = PageCollection._parse_page_identity(site, requested_fullname, response.text)
             resolved_ids_by_url[request_urls[index]] = page_id
 
         # Validate every response before mutating any page so a batched mismatch cannot leave partial IDs behind.
@@ -1751,6 +1807,23 @@ class PageCollection(list["Page"]):
         if site is None:
             return self
         PageCollection._acquire_page_ids(site, self)
+        return self
+
+    def get_page_contents(self) -> "PageCollection":
+        """
+        Get page IDs and rendered #page-content HTML for all pages in the collection
+
+        Batch retrieves identity and rendered HTML in one full-page GET per page.
+
+        Returns
+        -------
+        PageCollection
+            Self (for method chaining)
+        """
+        site = self._get_site_for_batch()
+        if site is None:
+            return self
+        PageCollection._acquire_page_contents(site, self)
         return self
 
     @staticmethod
@@ -2327,6 +2400,8 @@ class Page:
         Page ID (internal identifier)
     _source : PageSource | None
         Source code of the page (retrieved on request)
+    _html : str | None
+        Rendered #page-content inner HTML (retrieved on request)
     _revisions : PageRevisionCollection | None
         Revision history of the page (retrieved on request)
     _votes : PageVoteCollection | None
@@ -2357,6 +2432,7 @@ class Page:
     commented_at: datetime | None
     _id: int | None = None
     _source: PageSource | None = None
+    _html: str | None = None
     _revisions: PageRevisionCollection | None = None
     _votes: PageVoteCollection | None = None
     _metas: dict[str, str] | None = None
@@ -2392,6 +2468,7 @@ class Page:
         self._source = _validate_optional_page_source_object(self._source)
         if self._source is not None:
             _validate_source_cache_belongs_to_page(self, self._source)
+        self._html = _validate_optional_page_html(self._html)
         self._revisions = _validate_optional_page_revision_collection(self._revisions)
         if self._revisions is not None:
             _validate_revisions_cache_belongs_to_page(self, self._revisions)
@@ -2516,6 +2593,33 @@ class Page:
         source = _validate_page_source_object(value)
         _validate_source_cache_belongs_to_page(self, source)
         self._source = source
+
+    @property
+    def html(self) -> str:
+        """
+        Get the rendered #page-content inner HTML of the page
+
+        Automatically performs retrieval processing if the rendered HTML has not been acquired.
+
+        Returns
+        -------
+        str
+            Rendered #page-content inner HTML
+
+        Raises
+        ------
+        NotFoundException
+            When the rendered HTML is not found
+        """
+        if self._html is None:
+            PageCollection(self.site, [self]).get_page_contents()
+
+        if self._html is None:
+            raise exceptions.NotFoundException(
+                f"Cannot find rendered page content for site: {self.site.unix_name}, page: {self.fullname}"
+            )
+
+        return self._html
 
     def refresh_source(self) -> PageSource:
         """
