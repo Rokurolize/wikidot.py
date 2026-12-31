@@ -4,7 +4,10 @@
 """
 
 import math
+from email.utils import formatdate
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
@@ -12,6 +15,7 @@ import pytest
 from wikidot.util.http import (
     _calculate_exponential_backoff,
     _is_retryable_status,
+    _parse_retry_after,
     calculate_backoff,
     sync_get_with_retry,
     sync_post_with_retry,
@@ -27,6 +31,9 @@ class TestIsRetryableStatus:
         assert _is_retryable_status(502) is True
         assert _is_retryable_status(503) is True
         assert _is_retryable_status(599) is True
+
+    def test_429_is_retryable(self):
+        assert _is_retryable_status(429) is True
 
     def test_4xx_is_not_retryable(self):
         """4xxエラーはリトライ不可"""
@@ -47,6 +54,31 @@ class TestIsRetryableStatus:
         assert _is_retryable_status(301) is False
         assert _is_retryable_status(302) is False
         assert _is_retryable_status(304) is False
+
+
+class TestParseRetryAfter:
+    def test_returns_none_for_missing_or_blank_value(self):
+        assert _parse_retry_after(None) is None
+        assert _parse_retry_after("") is None
+        assert _parse_retry_after("   ") is None
+
+    def test_parses_integer_seconds(self):
+        assert _parse_retry_after("7") == 7.0
+        assert _parse_retry_after(" 0 ") == 0.0
+
+    def test_rejects_non_finite_integer_seconds(self):
+        assert _parse_retry_after("9" * 400) is None
+
+    def test_parses_http_date(self, monkeypatch):
+        fake_time = SimpleNamespace(time=lambda: 1700000000.0)
+        monkeypatch.setattr("wikidot.util.http.time", fake_time)
+
+        assert _parse_retry_after(formatdate(1700000015, usegmt=True)) == 15.0
+        assert _parse_retry_after("Tue, 14 Nov 2023 22:13:25") == 5.0
+        assert _parse_retry_after(formatdate(1699999990, usegmt=True)) == 0.0
+
+    def test_rejects_invalid_http_date(self):
+        assert _parse_retry_after("not-a-date") is None
 
 
 class TestCalculateBackoff:
@@ -205,6 +237,57 @@ class TestSyncGetWithRetry:
             )
 
         assert exc_info.value.response.status_code == 404
+
+    def test_non_429_4xx_ignores_retry_after_without_retry(self, httpx_mock, monkeypatch):
+        sleep = MagicMock()
+        monkeypatch.setattr("wikidot.util.http.time.sleep", sleep)
+        httpx_mock.add_response(url="https://example.com/test", status_code=403, headers={"Retry-After": "5"})
+
+        with pytest.raises(httpx.HTTPStatusError) as exc_info:
+            sync_get_with_retry("https://example.com/test", attempt_limit=3, retry_interval=0.01)
+
+        assert exc_info.value.response.status_code == 403
+        assert len(httpx_mock.get_requests()) == 1
+        sleep.assert_not_called()
+
+    def test_retry_on_429_honors_integer_retry_after(self, httpx_mock, monkeypatch):
+        sleep = MagicMock()
+        monkeypatch.setattr("wikidot.util.http.time.sleep", sleep)
+        httpx_mock.add_response(url="https://example.com/test", status_code=429, headers={"Retry-After": "3"})
+        httpx_mock.add_response(url="https://example.com/test", status_code=200)
+
+        response = sync_get_with_retry("https://example.com/test", attempt_limit=3, retry_interval=0.01)
+
+        assert response.status_code == 200
+        assert len(httpx_mock.get_requests()) == 2
+        sleep.assert_called_once_with(3.0)
+
+    def test_retry_on_503_honors_http_date_retry_after(self, httpx_mock, monkeypatch):
+        sleep = MagicMock()
+        fake_time = SimpleNamespace(sleep=sleep, time=lambda: 1700000000.0)
+        monkeypatch.setattr("wikidot.util.http.time", fake_time)
+        retry_after = formatdate(1700000012, usegmt=True)
+        httpx_mock.add_response(url="https://example.com/test", status_code=503, headers={"Retry-After": retry_after})
+        httpx_mock.add_response(url="https://example.com/test", status_code=200)
+
+        response = sync_get_with_retry("https://example.com/test", attempt_limit=3, retry_interval=0.01)
+
+        assert response.status_code == 200
+        assert len(httpx_mock.get_requests()) == 2
+        sleep.assert_called_once_with(12.0)
+
+    def test_429_retry_cap_is_enforced(self, httpx_mock, monkeypatch):
+        sleep = MagicMock()
+        monkeypatch.setattr("wikidot.util.http.time.sleep", sleep)
+        for _ in range(3):
+            httpx_mock.add_response(url="https://example.com/test", status_code=429, headers={"Retry-After": "2"})
+
+        with pytest.raises(httpx.HTTPStatusError) as exc_info:
+            sync_get_with_retry("https://example.com/test", attempt_limit=3, retry_interval=0.01)
+
+        assert exc_info.value.response.status_code == 429
+        assert len(httpx_mock.get_requests()) == 3
+        assert [call.args[0] for call in sleep.call_args_list] == [2.0, 2.0]
 
     def test_max_retries_exceeded_on_5xx(self, httpx_mock):
         """5xxでリトライ上限に達した場合"""
@@ -396,6 +479,30 @@ class TestSyncPostWithRetry:
             )
 
         assert exc_info.value.response.status_code == 400
+
+    def test_retry_on_429_honors_http_date_retry_after(self, httpx_mock, monkeypatch):
+        sleep = MagicMock()
+        fake_time = SimpleNamespace(sleep=sleep, time=lambda: 1700000000.0)
+        monkeypatch.setattr("wikidot.util.http.time", fake_time)
+        retry_after = formatdate(1700000008, usegmt=True)
+        httpx_mock.add_response(
+            url="https://example.com/test",
+            status_code=429,
+            method="POST",
+            headers={"Retry-After": retry_after},
+        )
+        httpx_mock.add_response(url="https://example.com/test", status_code=200, method="POST")
+
+        response = sync_post_with_retry(
+            "https://example.com/test",
+            data={"key": "value"},
+            attempt_limit=3,
+            retry_interval=0.01,
+        )
+
+        assert response.status_code == 200
+        assert len(httpx_mock.get_requests()) == 2
+        sleep.assert_called_once_with(8.0)
 
     def test_retry_on_timeout(self, httpx_mock):
         """タイムアウト後にリトライして成功"""
@@ -595,6 +702,25 @@ class TestAsyncGetWithRetry:
             )
 
         assert exc_info.value.response.status_code == 404
+
+    @pytest.mark.asyncio
+    async def test_retry_on_429_honors_retry_after(self, httpx_mock, monkeypatch):
+        from wikidot.util.http import async_get_with_retry
+
+        sleep = AsyncMock()
+        monkeypatch.setattr("wikidot.util.http.asyncio.sleep", sleep)
+        httpx_mock.add_response(url="https://example.com/test", status_code=429, headers={"Retry-After": "4"})
+        httpx_mock.add_response(url="https://example.com/test", status_code=200)
+
+        response = await async_get_with_retry(
+            "https://example.com/test",
+            attempt_limit=3,
+            retry_interval=0.01,
+        )
+
+        assert response.status_code == 200
+        assert len(httpx_mock.get_requests()) == 2
+        sleep.assert_awaited_once_with(4.0)
 
     @pytest.mark.asyncio
     async def test_retry_on_timeout(self, httpx_mock):

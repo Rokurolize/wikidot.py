@@ -305,6 +305,7 @@ page = site.page.create(
 | `commented_by` | `AbstractUser \| None` | Last commenter |
 | `commented_at` | `datetime \| None` | Last comment date |
 | `source` | `PageSource` | Page source (lazy loaded) |
+| `html` | `str` | Rendered `#page-content` inner HTML acquired with the page identity in one full-page GET (lazy loaded) |
 | `revisions` | `PageRevisionCollection` | Revision history (lazy loaded) |
 | `latest_revision` | `PageRevision` | Latest revision |
 | `votes` | `PageVoteCollection` | Vote information (lazy loaded) |
@@ -545,6 +546,7 @@ Collection of pages with bulk operations.
 |--------|-------------|-------------|
 | `find(fullname)` | `Page \| None` | Find page by fullname |
 | `get_page_ids()` | `PageCollection` | Bulk fetch page IDs |
+| `get_page_contents()` | `PageCollection` | Bulk fetch page IDs and rendered `#page-content` HTML in one full-page GET per page |
 | `get_page_sources()` | `PageCollection` | Bulk fetch page sources |
 | `get_page_revisions()` | `PageCollection` | Bulk fetch revision histories |
 | `get_page_votes()` | `PageCollection` | Bulk fetch vote information |
@@ -559,6 +561,7 @@ page = pages.find("scp-173")
 
 # Bulk operations (efficient)
 pages.get_page_ids()
+pages.get_page_contents()
 pages.get_page_sources()
 pages.get_page_revisions()
 pages.get_page_votes()
