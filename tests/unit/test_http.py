@@ -383,6 +383,96 @@ class TestSyncGetWithRetry:
         assert response.status_code == 200
         assert len(httpx_mock.get_requests()) == 2
 
+    @pytest.mark.parametrize("field", ["before_request", "on_retry"])
+    @pytest.mark.parametrize("value", [True, False, 0, "hook", object()])
+    def test_rejects_invalid_hooks_before_request(self, httpx_mock, field: str, value: Any):
+        with pytest.raises(ValueError, match=rf"{field} must be callable or None"):
+            sync_get_with_retry("https://example.com/test", **{field: value})
+
+        assert httpx_mock.get_requests() == []
+
+    @pytest.mark.parametrize("failures", [0, 1, 2])
+    def test_before_request_called_once_per_attempt(self, httpx_mock, failures: int):
+        for _ in range(failures):
+            httpx_mock.add_response(url="https://example.com/test", status_code=500)
+        httpx_mock.add_response(url="https://example.com/test", status_code=200)
+        calls: list[str] = []
+
+        response = sync_get_with_retry(
+            "https://example.com/test",
+            attempt_limit=5,
+            retry_interval=0,
+            before_request=lambda: calls.append("before"),
+        )
+
+        assert response.status_code == 200
+        assert len(calls) == failures + 1
+        assert len(httpx_mock.get_requests()) == failures + 1
+
+    def test_on_retry_reports_http_retries_before_sleep(self, httpx_mock, monkeypatch):
+        sleep = MagicMock()
+        monkeypatch.setattr("wikidot.util.http.time.sleep", sleep)
+        httpx_mock.add_response(url="https://example.com/test", status_code=500)
+        httpx_mock.add_response(
+            url="https://example.com/test",
+            status_code=429,
+            headers={"Retry-After": "2"},
+        )
+        httpx_mock.add_response(url="https://example.com/test", status_code=200)
+        events: list[tuple[Any, ...]] = []
+
+        response = sync_get_with_retry(
+            "https://example.com/test",
+            attempt_limit=4,
+            retry_interval=0,
+            on_retry=lambda retry_count, status_code, delay: events.append(("retry", retry_count, status_code, delay)),
+        )
+
+        assert response.status_code == 200
+        assert events == [("retry", 1, 500, 0.0), ("retry", 2, 429, 2.0)]
+        assert [call.args[0] for call in sleep.call_args_list] == [0.0, 2.0]
+
+    def test_on_retry_reports_raise_for_status_false_http_retry(self, httpx_mock, monkeypatch):
+        sleep = MagicMock()
+        monkeypatch.setattr("wikidot.util.http.time.sleep", sleep)
+        httpx_mock.add_response(url="https://example.com/test", status_code=503)
+        httpx_mock.add_response(url="https://example.com/test", status_code=200)
+        calls: list[tuple[int, int | None, float]] = []
+
+        response = sync_get_with_retry(
+            "https://example.com/test",
+            attempt_limit=3,
+            retry_interval=0,
+            raise_for_status=False,
+            on_retry=lambda retry_count, status_code, delay: calls.append((retry_count, status_code, delay)),
+        )
+
+        assert response.status_code == 200
+        assert calls == [(1, 503, 0.0)]
+        sleep.assert_called_once_with(0.0)
+
+    @pytest.mark.parametrize(
+        "exception",
+        [httpx.TimeoutException("Timeout"), httpx.NetworkError("Network error")],
+    )
+    def test_on_retry_reports_network_retry_with_none_status(self, httpx_mock, monkeypatch, exception):
+        sleep = MagicMock()
+        monkeypatch.setattr("wikidot.util.http.time.sleep", sleep)
+        httpx_mock.add_exception(exception)
+        httpx_mock.add_response(url="https://example.com/test", status_code=200)
+        calls: list[tuple[int, int | None, float]] = []
+
+        response = sync_get_with_retry(
+            "https://example.com/test",
+            attempt_limit=3,
+            retry_interval=0,
+            on_retry=lambda retry_count, status_code, delay: calls.append((retry_count, status_code, delay)),
+        )
+
+        assert response.status_code == 200
+        assert calls == [(1, None, 0.0)]
+        sleep.assert_called_once_with(0.0)
+
 
 class TestSyncPostWithRetry:
     """sync_post_with_retry関数のテスト"""
