@@ -5,6 +5,7 @@ import math
 import random
 import re
 import time
+from collections.abc import Callable
 from datetime import UTC
 from email.utils import parsedate_to_datetime
 
@@ -59,6 +60,11 @@ def _validate_bool_option(field: str, value: object) -> bool:
     if not isinstance(value, bool):
         raise ValueError(f"{field} must be a boolean")
     return value
+
+
+def _validate_optional_callable(field: str, value: object) -> None:
+    if value is not None and not callable(value):
+        raise ValueError(f"{field} must be callable or None")
 
 
 def _validate_positive_int_option(field: str, value: object) -> int:
@@ -268,6 +274,8 @@ def sync_get_with_retry(
     headers: dict[str, str] | None = None,
     follow_redirects: bool = True,
     raise_for_status: bool = True,
+    before_request: Callable[[], None] | None = None,
+    on_retry: Callable[[int, int | None, float], None] | None = None,
 ) -> httpx.Response:
     """Sync GET request with retry on timeout/network errors.
 
@@ -291,6 +299,10 @@ def sync_get_with_retry(
         Whether to follow redirects
     raise_for_status
         Whether to raise HTTPStatusError for 4xx/5xx responses
+    before_request
+        Optional callback invoked before every HTTP request attempt
+    on_retry
+        Optional callback invoked with (retry_count, status_code, delay) before every retry sleep
 
     Returns
     -------
@@ -308,6 +320,8 @@ def sync_get_with_retry(
     """
     follow_redirects = _validate_bool_option("follow_redirects", follow_redirects)
     raise_for_status = _validate_bool_option("raise_for_status", raise_for_status)
+    _validate_optional_callable("before_request", before_request)
+    _validate_optional_callable("on_retry", on_retry)
     timeout = _validate_positive_number_option("timeout", timeout)
     attempt_limit, retry_interval, max_backoff, backoff_factor = _validate_retry_options(
         attempt_limit=attempt_limit,
@@ -316,9 +330,15 @@ def sync_get_with_retry(
         backoff_factor=backoff_factor,
     )
 
+    def _notify_retry(retry_count: int, status_code: int | None, delay: float) -> None:
+        if on_retry is not None:
+            on_retry(retry_count, status_code, delay)
+
     attempt = 0
     while True:
         try:
+            if before_request is not None:
+                before_request()
             response = httpx.get(
                 url,
                 headers=headers,
@@ -335,6 +355,7 @@ def sync_get_with_retry(
                     backoff_factor,
                     max_backoff,
                 )
+                _notify_retry(attempt + 1, response.status_code, backoff)
                 time.sleep(backoff)
                 attempt += 1
                 continue
@@ -351,6 +372,7 @@ def sync_get_with_retry(
                 backoff_factor,
                 max_backoff,
             )
+            _notify_retry(attempt + 1, e.response.status_code, backoff)
             time.sleep(backoff)
             attempt += 1
         except (httpx.TimeoutException, httpx.NetworkError):
@@ -362,6 +384,7 @@ def sync_get_with_retry(
                 backoff_factor,
                 max_backoff,
             )
+            _notify_retry(attempt + 1, None, backoff)
             time.sleep(backoff)
             attempt += 1
 

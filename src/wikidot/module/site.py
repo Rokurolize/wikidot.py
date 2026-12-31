@@ -1758,6 +1758,8 @@ class Site:
                 backoff_factor=config.backoff_factor,
                 follow_redirects=True,
                 raise_for_status=False,
+                before_request=config.before_request,
+                on_retry=config.on_retry,
             )
         else:
             try:
@@ -1770,6 +1772,8 @@ class Site:
                     backoff_factor=config.backoff_factor,
                     follow_redirects=True,
                     raise_for_status=False,
+                    before_request=config.before_request,
+                    on_retry=config.on_retry,
                 )
             except httpx.RequestError:
                 response = sync_get_with_retry(
@@ -1781,6 +1785,8 @@ class Site:
                     backoff_factor=config.backoff_factor,
                     follow_redirects=True,
                     raise_for_status=False,
+                    before_request=config.before_request,
+                    on_retry=config.on_retry,
                 )
 
         source = response.text
