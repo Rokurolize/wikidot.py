@@ -182,6 +182,18 @@ class RequestUtil:
             if on_retry is not None:
                 on_retry(retry_count, status_code, delay)
 
+        def _notify_terminal_cooldown(attempt: int, response: httpx.Response) -> None:
+            if response.status_code not in {429, 503}:
+                return
+            backoff = _calculate_retry_delay(
+                attempt,
+                response,
+                retry_interval,
+                backoff_factor,
+                max_backoff,
+            )
+            _notify_retry(attempt + 1, response.status_code, backoff)
+
         def _get_headers() -> dict[str, str]:
             header = _validate_request_header_object(client.amc_client.header)
             headers = header.get_header()
@@ -221,6 +233,7 @@ class RequestUtil:
                         if not _is_retryable_status(e.response.status_code):
                             raise
                         if attempt >= attempt_limit - 1:
+                            _notify_terminal_cooldown(attempt, e.response)
                             raise
                         backoff = _calculate_retry_delay(
                             attempt,
@@ -264,6 +277,7 @@ class RequestUtil:
                         if not _is_retryable_status(e.response.status_code):
                             raise
                         if attempt >= attempt_limit - 1:
+                            _notify_terminal_cooldown(attempt, e.response)
                             raise
                         backoff = _calculate_retry_delay(
                             attempt,

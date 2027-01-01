@@ -484,6 +484,86 @@ class TestRequestUtilHooks:
         assert len(results) == 1
         assert calls == [(1, 500, 0.0), (2, 503, 0.0)]
 
+    @pytest.mark.parametrize("method", ["GET", "POST"])
+    @pytest.mark.parametrize("status_code", [429, 503])
+    def test_on_retry_reports_terminal_429_503_cooldown_without_sleep(
+        self,
+        httpx_mock,
+        method: str,
+        status_code: int,
+    ) -> None:
+        for _ in range(2):
+            httpx_mock.add_response(
+                url="https://example.com/test",
+                status_code=status_code,
+                headers={"Retry-After": "30"},
+                method=method,
+            )
+        events: list[tuple[Any, ...]] = []
+        mock_client = _mock_client(
+            config=AjaxModuleConnectorConfig(
+                attempt_limit=2,
+                retry_interval=0.01,
+                max_backoff=1.0,
+                on_retry=lambda retry_count, code, delay: events.append(("retry", retry_count, code, delay)),
+            )
+        )
+
+        async def record_sleep(delay: float) -> None:
+            events.append(("sleep", delay))
+
+        with (
+            patch("wikidot.util.requestutil.asyncio.sleep", new_callable=AsyncMock, side_effect=record_sleep),
+            pytest.raises(httpx.HTTPStatusError) as exc_info,
+        ):
+            RequestUtil.request(mock_client, method, ["https://example.com/test"])
+
+        assert exc_info.value.response.status_code == status_code
+        assert len(events) == 3
+        assert events[0] == ("retry", 1, status_code, 30.0)
+        assert events[1] == ("sleep", 30.0)
+        assert events[2][0] == "retry"
+        assert events[2][1] == 2
+        assert events[2][2] == status_code
+        assert events[2][3] >= 30.0
+
+    @pytest.mark.parametrize("method", ["GET", "POST"])
+    def test_on_retry_does_not_report_terminal_non_429_503_cooldown(
+        self,
+        httpx_mock,
+        method: str,
+    ) -> None:
+        for _ in range(2):
+            httpx_mock.add_response(
+                url="https://example.com/test",
+                status_code=500,
+                headers={"Retry-After": "30"},
+                method=method,
+            )
+        events: list[tuple[Any, ...]] = []
+        mock_client = _mock_client(
+            config=AjaxModuleConnectorConfig(
+                attempt_limit=2,
+                retry_interval=0.01,
+                max_backoff=1.0,
+                on_retry=lambda retry_count, code, delay: events.append(("retry", retry_count, code, delay)),
+            )
+        )
+
+        async def record_sleep(delay: float) -> None:
+            events.append(("sleep", delay))
+
+        with (
+            patch("wikidot.util.requestutil.asyncio.sleep", new_callable=AsyncMock, side_effect=record_sleep),
+            pytest.raises(httpx.HTTPStatusError) as exc_info,
+        ):
+            RequestUtil.request(mock_client, method, ["https://example.com/test"])
+
+        assert exc_info.value.response.status_code == 500
+        assert len(events) == 2
+        assert events[0] == ("retry", 1, 500, 30.0)
+        assert events[1] == ("sleep", 30.0)
+
 
 class TestRequestUtilGet:
     """RequestUtil.request GETメソッドのテスト"""

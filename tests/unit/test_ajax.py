@@ -4,12 +4,16 @@
 AjaxRequestHeaderとAjaxModuleConnectorConfigのテストはtest_amc_client.pyに統合済み。
 """
 
-from unittest.mock import MagicMock
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from pytest_httpx import HTTPXMock
 
-from wikidot.common.exceptions import ResponseDataException
+from wikidot.common.exceptions import AMCHttpStatusCodeException, ResponseDataException
 from wikidot.connector.ajax import (
+    AjaxModuleConnectorClient,
+    AjaxModuleConnectorConfig,
     _calculate_backoff,
     _encode_amc_body,
     _mask_sensitive_data,
@@ -317,3 +321,73 @@ class TestRequireBody:
         response.json.return_value = {"status": "ok"}
         with pytest.raises(ResponseDataException, match="managesite/NoSuchModule"):
             require_body(response, "managesite/NoSuchModule")
+
+
+class TestTerminalRetryExhaustionCooldown:
+    """リトライ枯渇時のサーバー冷却時間通知"""
+
+    @pytest.mark.parametrize("status_code", [429, 503])
+    def test_exhausted_429_503_notifies_retry_hook_without_sleeping(
+        self, httpx_mock: HTTPXMock, status_code: int
+    ) -> None:
+        url = "https://www.wikidot.com/ajax-module-connector.php"
+        for _ in range(2):
+            httpx_mock.add_response(url=url, status_code=status_code, headers={"Retry-After": "30"})
+
+        events: list[tuple[Any, ...]] = []
+        config = AjaxModuleConnectorConfig(
+            attempt_limit=2,
+            retry_interval=0.01,
+            max_backoff=1.0,
+            on_retry=lambda retry_count, code, delay: events.append(("retry", retry_count, code, delay)),
+        )
+        client = AjaxModuleConnectorClient(site_name="www", config=config)
+
+        async def record_sleep(delay: float) -> None:
+            events.append(("sleep", delay))
+
+        with (
+            patch("wikidot.connector.ajax.asyncio.sleep", new_callable=AsyncMock, side_effect=record_sleep),
+            pytest.raises(AMCHttpStatusCodeException) as exc_info,
+        ):
+            client.request([{"moduleName": "Test"}])
+
+        assert exc_info.value.status_code == status_code
+        assert len(events) == 3
+        assert events[0] == ("retry", 1, status_code, 30.0)
+        assert events[1] == ("sleep", 30.0)
+        assert events[2][0] == "retry"
+        assert events[2][1] == 2
+        assert events[2][2] == status_code
+        assert events[2][3] >= 30.0
+
+    def test_exhausted_non_429_503_does_not_invoke_retry_hook(self, httpx_mock: HTTPXMock) -> None:
+        url = "https://www.wikidot.com/ajax-module-connector.php"
+        for _ in range(2):
+            httpx_mock.add_response(url=url, status_code=500, headers={"Retry-After": "30"})
+
+        events: list[tuple[Any, ...]] = []
+        config = AjaxModuleConnectorConfig(
+            attempt_limit=2,
+            retry_interval=0.01,
+            max_backoff=1.0,
+            on_retry=lambda retry_count, code, delay: events.append(("retry", retry_count, code, delay)),
+        )
+        client = AjaxModuleConnectorClient(site_name="www", config=config)
+
+        async def record_sleep(delay: float) -> None:
+            events.append(("sleep", delay))
+
+        with (
+            patch("wikidot.connector.ajax.asyncio.sleep", new_callable=AsyncMock, side_effect=record_sleep),
+            pytest.raises(AMCHttpStatusCodeException) as exc_info,
+        ):
+            client.request([{"moduleName": "Test"}])
+
+        assert exc_info.value.status_code == 500
+        assert len(events) == 2
+        assert events[0][0] == "retry"
+        assert events[0][1] == 1
+        assert events[0][2] == 500
+        assert events[0][3] < 30.0
+        assert events[1] == ("sleep", events[0][3])
