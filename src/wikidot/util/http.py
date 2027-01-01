@@ -302,7 +302,8 @@ def sync_get_with_retry(
     before_request
         Optional callback invoked before every HTTP request attempt
     on_retry
-        Optional callback invoked with (retry_count, status_code, delay) before every retry sleep
+        Optional callback invoked with (retry_count, status_code, delay) before every retry sleep,
+        and once on terminal 429/503 exhaustion to record the server cooldown without sleeping
 
     Returns
     -------
@@ -334,6 +335,18 @@ def sync_get_with_retry(
         if on_retry is not None:
             on_retry(retry_count, status_code, delay)
 
+    def _notify_terminal_cooldown(attempt: int, response: httpx.Response) -> None:
+        if response.status_code not in {429, 503}:
+            return
+        backoff = _calculate_retry_delay(
+            attempt,
+            response,
+            retry_interval,
+            backoff_factor,
+            max_backoff,
+        )
+        _notify_retry(attempt + 1, response.status_code, backoff)
+
     attempt = 0
     while True:
         try:
@@ -347,7 +360,10 @@ def sync_get_with_retry(
             )
             if raise_for_status:
                 response.raise_for_status()
-            elif _is_retryable_status(response.status_code) and attempt < attempt_limit - 1:
+            elif _is_retryable_status(response.status_code):
+                if attempt >= attempt_limit - 1:
+                    _notify_terminal_cooldown(attempt, response)
+                    return response
                 backoff = _calculate_retry_delay(
                     attempt,
                     response,
@@ -364,6 +380,7 @@ def sync_get_with_retry(
             if not _is_retryable_status(e.response.status_code):
                 raise
             if attempt >= attempt_limit - 1:
+                _notify_terminal_cooldown(attempt, e.response)
                 raise
             backoff = _calculate_retry_delay(
                 attempt,

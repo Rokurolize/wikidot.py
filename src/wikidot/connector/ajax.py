@@ -874,6 +874,21 @@ class AjaxModuleConnectorClient:
                     # Raise exception if retry limit reached
                     if retry_count >= attempt_limit:
                         error_detail = str(response.status_code) if response is not None else str(e)
+                        if (
+                            isinstance(e, httpx.HTTPStatusError)
+                            and response is not None
+                            and response.status_code in {429, 503}
+                        ):
+                            # Record the server cooldown even though this request has no
+                            # attempts left, so shared rate limiters throttle sibling requests.
+                            cooldown = _calculate_retry_delay(
+                                retry_count - 1,
+                                response,
+                                retry_interval,
+                                backoff_factor,
+                                max_backoff,
+                            )
+                            _notify_retry(retry_count, response.status_code, cooldown)
                         wd_logger.error(f"AMC request failed: {error_detail} -> {_mask_sensitive_data(request_body)}")
                         raise AMCHttpStatusCodeException(
                             f"AMC request failed: {error_detail}",

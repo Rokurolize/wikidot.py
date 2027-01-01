@@ -473,6 +473,92 @@ class TestSyncGetWithRetry:
         assert calls == [(1, None, 0.0)]
         sleep.assert_called_once_with(0.0)
 
+    @pytest.mark.parametrize("status_code", [429, 503])
+    @pytest.mark.parametrize("attempt_limit", [1, 2])
+    @pytest.mark.parametrize("raise_for_status", [True, False])
+    def test_on_retry_reports_terminal_429_503_cooldown_without_sleep(
+        self,
+        httpx_mock,
+        monkeypatch,
+        status_code: int,
+        attempt_limit: int,
+        raise_for_status: bool,
+    ):
+        for _ in range(attempt_limit):
+            httpx_mock.add_response(
+                url="https://example.com/test",
+                status_code=status_code,
+                headers={"Retry-After": "30"},
+            )
+        events: list[tuple[Any, ...]] = []
+        sleep = MagicMock(side_effect=lambda delay: events.append(("sleep", delay)))
+        monkeypatch.setattr("wikidot.util.http.time.sleep", sleep)
+
+        def on_retry(retry_count: int, code: int | None, delay: float) -> None:
+            events.append(("retry", retry_count, code, delay))
+
+        kwargs: dict[str, Any] = {
+            "attempt_limit": attempt_limit,
+            "retry_interval": 0.01,
+            "max_backoff": 1.0,
+            "raise_for_status": raise_for_status,
+            "on_retry": on_retry,
+        }
+        if raise_for_status:
+            with pytest.raises(httpx.HTTPStatusError) as exc_info:
+                sync_get_with_retry("https://example.com/test", **kwargs)
+            assert exc_info.value.response.status_code == status_code
+        else:
+            response = sync_get_with_retry("https://example.com/test", **kwargs)
+            assert response.status_code == status_code
+
+        assert len(httpx_mock.get_requests()) == attempt_limit
+        assert len(events) == 2 * attempt_limit - 1
+        for index in range(1, attempt_limit):
+            assert events[2 * (index - 1)] == ("retry", index, status_code, 30.0)
+            assert events[2 * (index - 1) + 1] == ("sleep", 30.0)
+        terminal = events[-1]
+        assert terminal[0] == "retry"
+        assert terminal[1] == attempt_limit
+        assert terminal[2] == status_code
+        assert terminal[3] >= 30.0
+
+    @pytest.mark.parametrize("raise_for_status", [True, False])
+    def test_on_retry_does_not_report_terminal_non_429_503_cooldown(
+        self,
+        httpx_mock,
+        monkeypatch,
+        raise_for_status: bool,
+    ):
+        for _ in range(2):
+            httpx_mock.add_response(
+                url="https://example.com/test",
+                status_code=500,
+                headers={"Retry-After": "30"},
+            )
+        events: list[tuple[Any, ...]] = []
+        sleep = MagicMock(side_effect=lambda delay: events.append(("sleep", delay)))
+        monkeypatch.setattr("wikidot.util.http.time.sleep", sleep)
+
+        def on_retry(retry_count: int, code: int | None, delay: float) -> None:
+            events.append(("retry", retry_count, code, delay))
+
+        kwargs: dict[str, Any] = {
+            "attempt_limit": 2,
+            "retry_interval": 0,
+            "raise_for_status": raise_for_status,
+            "on_retry": on_retry,
+        }
+        if raise_for_status:
+            with pytest.raises(httpx.HTTPStatusError) as exc_info:
+                sync_get_with_retry("https://example.com/test", **kwargs)
+            assert exc_info.value.response.status_code == 500
+        else:
+            response = sync_get_with_retry("https://example.com/test", **kwargs)
+            assert response.status_code == 500
+
+        assert events == [("retry", 1, 500, 30.0), ("sleep", 30.0)]
+
 
 class TestSyncPostWithRetry:
     """sync_post_with_retry関数のテスト"""
