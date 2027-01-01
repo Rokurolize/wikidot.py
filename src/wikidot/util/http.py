@@ -3,20 +3,68 @@
 import asyncio
 import math
 import random
+import re
 import time
+from collections.abc import Callable
+from datetime import UTC
+from email.utils import parsedate_to_datetime
 
 import httpx
 
 
 def _is_retryable_status(status_code: int) -> bool:
-    """Check if HTTP status code is retryable (5xx server errors)."""
-    return 500 <= status_code < 600
+    """Check if HTTP status code is retryable (429 rate limit or 5xx server errors)."""
+    return status_code == 429 or 500 <= status_code < 600
+
+
+def _parse_retry_after(value: object) -> float | None:
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    if re.fullmatch(r"[0-9]+", text) is not None:
+        seconds = float(text)
+        if not math.isfinite(seconds):
+            return None
+        return seconds
+    try:
+        parsed = parsedate_to_datetime(text)
+    except (TypeError, ValueError):
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    return max(0.0, parsed.timestamp() - time.time())
+
+
+def _calculate_retry_delay(
+    attempt: int,
+    response: httpx.Response,
+    retry_interval: float,
+    backoff_factor: float,
+    max_backoff: float,
+) -> float:
+    backoff = calculate_backoff(
+        attempt + 1,
+        retry_interval,
+        backoff_factor,
+        max_backoff,
+    )
+    retry_after = _parse_retry_after(response.headers.get("Retry-After"))
+    if retry_after is None:
+        return backoff
+    return max(backoff, retry_after)
 
 
 def _validate_bool_option(field: str, value: object) -> bool:
     if not isinstance(value, bool):
         raise ValueError(f"{field} must be a boolean")
     return value
+
+
+def _validate_optional_callable(field: str, value: object) -> None:
+    if value is not None and not callable(value):
+        raise ValueError(f"{field} must be callable or None")
 
 
 def _validate_positive_int_option(field: str, value: object) -> int:
@@ -189,13 +237,13 @@ async def async_get_with_retry(
                 response.raise_for_status()
                 return response
         except httpx.HTTPStatusError as e:
-            # Don't retry 4xx errors - they are client errors that won't change on retry
             if not _is_retryable_status(e.response.status_code):
                 raise
             if attempt >= attempt_limit - 1:
                 raise
-            backoff = calculate_backoff(
-                attempt + 1,
+            backoff = _calculate_retry_delay(
+                attempt,
+                e.response,
                 retry_interval,
                 backoff_factor,
                 max_backoff,
@@ -226,6 +274,8 @@ def sync_get_with_retry(
     headers: dict[str, str] | None = None,
     follow_redirects: bool = True,
     raise_for_status: bool = True,
+    before_request: Callable[[], None] | None = None,
+    on_retry: Callable[[int, int | None, float], None] | None = None,
 ) -> httpx.Response:
     """Sync GET request with retry on timeout/network errors.
 
@@ -249,6 +299,11 @@ def sync_get_with_retry(
         Whether to follow redirects
     raise_for_status
         Whether to raise HTTPStatusError for 4xx/5xx responses
+    before_request
+        Optional callback invoked before every HTTP request attempt
+    on_retry
+        Optional callback invoked with (retry_count, status_code, delay) before every retry sleep,
+        and once on terminal 429/503 exhaustion to record the server cooldown without sleeping
 
     Returns
     -------
@@ -266,6 +321,8 @@ def sync_get_with_retry(
     """
     follow_redirects = _validate_bool_option("follow_redirects", follow_redirects)
     raise_for_status = _validate_bool_option("raise_for_status", raise_for_status)
+    _validate_optional_callable("before_request", before_request)
+    _validate_optional_callable("on_retry", on_retry)
     timeout = _validate_positive_number_option("timeout", timeout)
     attempt_limit, retry_interval, max_backoff, backoff_factor = _validate_retry_options(
         attempt_limit=attempt_limit,
@@ -274,9 +331,27 @@ def sync_get_with_retry(
         backoff_factor=backoff_factor,
     )
 
+    def _notify_retry(retry_count: int, status_code: int | None, delay: float) -> None:
+        if on_retry is not None:
+            on_retry(retry_count, status_code, delay)
+
+    def _notify_terminal_cooldown(attempt: int, response: httpx.Response) -> None:
+        if response.status_code not in {429, 503}:
+            return
+        backoff = _calculate_retry_delay(
+            attempt,
+            response,
+            retry_interval,
+            backoff_factor,
+            max_backoff,
+        )
+        _notify_retry(attempt + 1, response.status_code, backoff)
+
     attempt = 0
     while True:
         try:
+            if before_request is not None:
+                before_request()
             response = httpx.get(
                 url,
                 headers=headers,
@@ -285,29 +360,36 @@ def sync_get_with_retry(
             )
             if raise_for_status:
                 response.raise_for_status()
-            elif _is_retryable_status(response.status_code) and attempt < attempt_limit - 1:
-                backoff = calculate_backoff(
-                    attempt + 1,
+            elif _is_retryable_status(response.status_code):
+                if attempt >= attempt_limit - 1:
+                    _notify_terminal_cooldown(attempt, response)
+                    return response
+                backoff = _calculate_retry_delay(
+                    attempt,
+                    response,
                     retry_interval,
                     backoff_factor,
                     max_backoff,
                 )
+                _notify_retry(attempt + 1, response.status_code, backoff)
                 time.sleep(backoff)
                 attempt += 1
                 continue
             return response
         except httpx.HTTPStatusError as e:
-            # Don't retry 4xx errors - they are client errors that won't change on retry
             if not _is_retryable_status(e.response.status_code):
                 raise
             if attempt >= attempt_limit - 1:
+                _notify_terminal_cooldown(attempt, e.response)
                 raise
-            backoff = calculate_backoff(
-                attempt + 1,
+            backoff = _calculate_retry_delay(
+                attempt,
+                e.response,
                 retry_interval,
                 backoff_factor,
                 max_backoff,
             )
+            _notify_retry(attempt + 1, e.response.status_code, backoff)
             time.sleep(backoff)
             attempt += 1
         except (httpx.TimeoutException, httpx.NetworkError):
@@ -319,6 +401,7 @@ def sync_get_with_retry(
                 backoff_factor,
                 max_backoff,
             )
+            _notify_retry(attempt + 1, None, backoff)
             time.sleep(backoff)
             attempt += 1
 
@@ -393,8 +476,9 @@ def sync_post_with_retry(
             if raise_for_status:
                 response.raise_for_status()
             elif _is_retryable_status(response.status_code) and attempt < attempt_limit - 1:
-                backoff = calculate_backoff(
-                    attempt + 1,
+                backoff = _calculate_retry_delay(
+                    attempt,
+                    response,
                     retry_interval,
                     backoff_factor,
                     max_backoff,
@@ -404,13 +488,13 @@ def sync_post_with_retry(
                 continue
             return response
         except httpx.HTTPStatusError as e:
-            # Don't retry 4xx errors - they are client errors that won't change on retry
             if not _is_retryable_status(e.response.status_code):
                 raise
             if attempt >= attempt_limit - 1:
                 raise
-            backoff = calculate_backoff(
-                attempt + 1,
+            backoff = _calculate_retry_delay(
+                attempt,
+                e.response,
                 retry_interval,
                 backoff_factor,
                 max_backoff,

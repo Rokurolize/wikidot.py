@@ -26,6 +26,8 @@ from wikidot.module.client import Client
 from wikidot.module.page import Page, PageCollection
 from wikidot.module.page_source import PageSource
 from wikidot.module.site import (
+    PageCalendarMonth,
+    PageCalendarYear,
     PagePublishResult,
     PageSourceResult,
     Site,
@@ -520,6 +522,173 @@ class TestSitePagesAccessor:
         assert [query.perPage for query in search_calls] == [2, 2, 2]
         assert [query.category for query in search_calls] == ["_default", "_default", "_default"]
         assert [query.tags for query in search_calls] == ["scp", "scp", "scp"]
+
+    @staticmethod
+    def _count_response(data: dict[str, Any]) -> MagicMock:
+        response = MagicMock()
+        response.json.return_value = data
+        return response
+
+    def test_count_all_pages_live_shape(
+        self, mock_site_no_http: Site, site_count_pages_live_all: dict[str, Any]
+    ) -> None:
+        """count()はlive CountPagesModule形状から全ページ数を返す (sandbox-for-codex, 2026-12-30 capture)"""
+        mock_site_no_http.amc_request = MagicMock(return_value=[self._count_response(site_count_pages_live_all)])
+
+        assert mock_site_no_http.pages.count() == 48453
+        mock_site_no_http.amc_request.assert_called_once_with(
+            [
+                {
+                    "moduleName": "list/CountPagesModule",
+                    "module_body": "%%count%%",
+                    "pagetype": "*",
+                    "category": "*",
+                }
+            ]
+        )
+
+    def test_count_with_tags_live_shape(
+        self, mock_site_no_http: Site, site_count_pages_live_tags_a: dict[str, Any]
+    ) -> None:
+        """count(tags=...)は選択条件だけを送り、live形状の件数を返す (sandbox-for-codex, 2026-12-30 capture)"""
+        mock_site_no_http.amc_request = MagicMock(return_value=[self._count_response(site_count_pages_live_tags_a)])
+
+        assert mock_site_no_http.pages.count(tags=["a"], limit=1, order="title asc") == 6
+        mock_site_no_http.amc_request.assert_called_once_with(
+            [
+                {
+                    "moduleName": "list/CountPagesModule",
+                    "module_body": "%%count%%",
+                    "pagetype": "*",
+                    "category": "*",
+                    "tags": "a",
+                }
+            ]
+        )
+
+    def test_count_zero_live_shape(self, mock_site_no_http: Site, site_count_pages_live_zero: dict[str, Any]) -> None:
+        """存在しないタグのcountは0を返す (sandbox-for-codex, 2026-12-30 capture)"""
+        mock_site_no_http.amc_request = MagicMock(return_value=[self._count_response(site_count_pages_live_zero)])
+
+        assert mock_site_no_http.pages.count(tags="zzz-no-such-tag-xyz") == 0
+
+    def test_count_rejects_unparseable_body(self, mock_site_no_http: Site) -> None:
+        mock_site_no_http.amc_request = MagicMock(
+            return_value=[self._count_response({"status": "ok", "body": '<div class="list-pages-box"></div>'})]
+        )
+
+        with pytest.raises(NoElementException, match="Page count is not found"):
+            mock_site_no_http.pages.count()
+
+    def test_calendar_bare_live_shape(
+        self, mock_site_no_http: Site, site_page_calendar_live_bare: dict[str, Any]
+    ) -> None:
+        """calendar()はlive PageCalendarModule形状から年・月別件数を返す (sandbox-for-codex, 2026-12-30 capture)"""
+        mock_site_no_http.amc_request = MagicMock(return_value=[self._count_response(site_page_calendar_live_bare)])
+
+        assert mock_site_no_http.pages.calendar() == (
+            PageCalendarYear(
+                year=2026,
+                count=47537,
+                months=(
+                    PageCalendarMonth(month=12, count=17075),
+                    PageCalendarMonth(month=11, count=24431),
+                    PageCalendarMonth(month=7, count=108),
+                    PageCalendarMonth(month=6, count=26),
+                    PageCalendarMonth(month=5, count=5897),
+                ),
+            ),
+        )
+        mock_site_no_http.amc_request.assert_called_once_with([{"moduleName": "list/PageCalendarModule"}])
+
+    def test_calendar_category_star_live_shape(
+        self, mock_site_no_http: Site, site_page_calendar_live_category_star: dict[str, Any]
+    ) -> None:
+        """calendar(category="*")は全カテゴリのlive形状を返す (sandbox-for-codex, 2026-12-30 capture)"""
+        mock_site_no_http.amc_request = MagicMock(
+            return_value=[self._count_response(site_page_calendar_live_category_star)]
+        )
+
+        result = mock_site_no_http.pages.calendar(category="*")
+
+        assert result[0].count == 48397
+        assert [(m.month, m.count) for m in result[0].months] == [
+            (12, 17105),
+            (11, 24770),
+            (9, 5),
+            (8, 3),
+            (7, 162),
+            (6, 26),
+            (5, 6326),
+        ]
+        mock_site_no_http.amc_request.assert_called_once_with(
+            [{"moduleName": "list/PageCalendarModule", "category": "*"}]
+        )
+
+    def test_calendar_category_list_live_shape(
+        self, mock_site_no_http: Site, site_page_calendar_live_category_multi: dict[str, Any]
+    ) -> None:
+        """calendar(category="_default,system")はカテゴリ合算のlive形状を返す (sandbox-for-codex, 2026-12-30 capture)"""
+        mock_site_no_http.amc_request = MagicMock(
+            return_value=[self._count_response(site_page_calendar_live_category_multi)]
+        )
+
+        result = mock_site_no_http.pages.calendar(category="_default,system")
+
+        assert result[0].count == 47542
+        assert result[0].months[-1] == PageCalendarMonth(month=5, count=5902)
+
+    @pytest.mark.parametrize("category", ["", "   ", 123])
+    def test_calendar_rejects_invalid_category(self, mock_site_no_http: Site, category: Any) -> None:
+        with pytest.raises(ValueError, match="category must be a non-empty string or None"):
+            mock_site_no_http.pages.calendar(category=category)
+
+    def test_calendar_empty_box_returns_no_years(self, mock_site_no_http: Site) -> None:
+        mock_site_no_http.amc_request = MagicMock(
+            return_value=[self._count_response({"status": "ok", "body": '<div class="page-calendar-box"></div>'})]
+        )
+
+        assert mock_site_no_http.pages.calendar() == ()
+
+    def test_calendar_rejects_missing_box(self, mock_site_no_http: Site) -> None:
+        mock_site_no_http.amc_request = MagicMock(
+            return_value=[self._count_response({"status": "ok", "body": "<div></div>"})]
+        )
+
+        with pytest.raises(NoElementException, match="Page calendar is not found"):
+            mock_site_no_http.pages.calendar()
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            '<div class="page-calendar-box"><ul><li>no link</li></ul></div>',
+            '<div class="page-calendar-box"><ul><li><a href="//date/2026.12">December (1)</a></li></ul></div>',
+            '<div class="page-calendar-box"><ul><li><a href="//other">2026 (1)</a></li></ul></div>',
+            '<div class="page-calendar-box"><ul><li><a href="//date/2026">2026</a></li></ul></div>',
+        ],
+    )
+    def test_calendar_rejects_unparseable_year(self, mock_site_no_http: Site, body: str) -> None:
+        mock_site_no_http.amc_request = MagicMock(return_value=[self._count_response({"status": "ok", "body": body})])
+
+        with pytest.raises(NoElementException, match="Page calendar year is not parseable"):
+            mock_site_no_http.pages.calendar()
+
+    @pytest.mark.parametrize(
+        "month_item",
+        [
+            "<li>no link</li>",
+            '<li><a href="//date/2026">2026 (1)</a></li>',
+        ],
+    )
+    def test_calendar_rejects_unparseable_month(self, mock_site_no_http: Site, month_item: str) -> None:
+        body = (
+            '<div class="page-calendar-box"><ul><li><a href="//date/2026">2026 (1)</a>'
+            f"<ul>{month_item}</ul></li></ul></div>"
+        )
+        mock_site_no_http.amc_request = MagicMock(return_value=[self._count_response({"status": "ok", "body": body})])
+
+        with pytest.raises(NoElementException, match="Page calendar month is not parseable"):
+            mock_site_no_http.pages.calendar()
 
     def test_search_delegates_to_page_collection(self, mock_site_no_http: Site) -> None:
         expected = PageCollection(mock_site_no_http, [])
@@ -4644,6 +4813,36 @@ class TestSiteGetRecentChanges:
         assert changes[1].page_fullname == "scp-001"
         assert changes[1].revision_no == 1
 
+    def test_get_recent_changes_parses_live_sitechanges_shape(self, site_changes: dict[str, Any]) -> None:
+        """live SiteChanges HTML (oracle-modules-3 capture wpr-bh-or3t-01, 2026-12-30)
+
+        編集コメントは table の後ろの div.comments にあり、旧fixtureの
+        2行目 td.comments 前提では comment が常に None になっていた。
+        """
+        body = (
+            '<div class="pager"><span class="pager-no">page 1</span><span class="current">1</span></div>'
+            '<div class="changes-list-item"><table><tr>'
+            '<td class="title"><a href="/wpr-bh-or3t-01">modules/live-site</a></td>'
+            '<td class="flags"> <span class="spantip" title="new page created">N</span> </td>'
+            '<td class="mod-date"><span class="odate time_1798636189 format_%25e%20%25b%20%25Y%20-%20%25H%3A%25M%3A%25S%7Cagohover">30 Dec 2026 13:09</span></td>'
+            '<td class="revision-no">(new)</td>'
+            '<td class="mod-by"><span class="printuser"><a href="https://www.wikidot.com/user:info/scpaiueouiuiuiui" '
+            'onclick="WIKIDOT.page.listeners.userInfo(8955132); return false;">scpaiueouiuiuiui</a></span></td>'
+            "</tr></table>"
+            '<div class="comments">automated parity capture</div></div>'
+        )
+        site = self._site_with_recent_change_body(body, site_changes)
+
+        changes = site.get_recent_changes()
+
+        assert len(changes) == 1
+        assert changes[0].page_fullname == "wpr-bh-or3t-01"
+        assert changes[0].page_title == "modules/live-site"
+        assert changes[0].revision_no == 0
+        assert changes[0].flags == ["N"]
+        assert changes[0].comment == "automated parity capture"
+        assert changes[0].changed_by.name == "scpaiueouiuiuiui"
+
     def test_get_recent_changes_missing_table_includes_context(self, site_changes: dict[str, Any]) -> None:
         body = re.sub(r"<table>.*?</table>", "", site_changes["body"], count=1, flags=re.DOTALL)
         site = self._site_with_recent_change_body(body, site_changes)
@@ -4664,7 +4863,7 @@ class TestSiteGetRecentChanges:
 
     def test_get_recent_changes_empty_comment_becomes_none(self, site_changes: dict[str, Any]) -> None:
         body = site_changes["body"].replace(
-            '<td class="comments">Test edit comment</td>', '<td class="comments"></td>', 1
+            '<div class="comments">Test edit comment</div>', '<div class="comments"></div>', 1
         )
         site = self._site_with_recent_change_body(body, site_changes)
 
@@ -4723,8 +4922,8 @@ class TestSiteGetRecentChanges:
 <td class="revision-no">(rev. 3)</td>
 <td class="mod-by"><span class="printuser"><a href="http://www.wikidot.com/user:info/real-user">real-user</a></span></td>
 </tr>
-<tr>
-<td class="comments">
+</table>
+<div class="comments">
 Real edit comment
 <div class="changes-list-item">
 <table>
@@ -4737,9 +4936,7 @@ Real edit comment
 </tr>
 </table>
 </div>
-</td>
-</tr>
-</table>
+</div>
 </div>
             """
         }
@@ -4769,8 +4966,8 @@ Real edit comment
             ssl_supported=True,
         )
         body = site_changes["body"].replace(
-            '<td class="comments">Test edit comment</td>',
-            '<td class="comments"><p>First <span>part</span></p><p>Second part</p></td>',
+            '<div class="comments">Test edit comment</div>',
+            '<div class="comments"><p>First <span>part</span></p><p>Second part</p></div>',
             1,
         )
         mock_response = MagicMock()
@@ -5612,8 +5809,8 @@ Real edit comment
                 "",
             )
             .replace(
-                '<td class="comments">Test edit comment</td>',
-                '<td class="comments">Test edit comment<div class="pager"><a href="#">1</a><a href="#">2</a></div></td>',
+                '<div class="comments">Test edit comment</div>',
+                '<div class="comments">Test edit comment<div class="pager"><a href="#">1</a><a href="#">2</a></div></div>',
             )
         )
         mock_response = MagicMock()
@@ -5648,8 +5845,8 @@ Real edit comment
                 "",
             )
             .replace(
-                '<td class="comments">Test edit comment</td>',
-                '<td class="comments">Test edit comment<div class="pager"><a href="#">1</a><a href="#">2</a></div></td>',
+                '<div class="comments">Test edit comment</div>',
+                '<div class="comments">Test edit comment<div class="pager"><a href="#">1</a><a href="#">2</a></div></div>',
             )
         )
         mock_response = MagicMock()
@@ -5682,7 +5879,7 @@ Real edit comment
         first_response.json.return_value = {
             **site_changes,
             "body": (
-                '<table><tr><td class="comments"><div class="pager"><a href="#">1</a><a href="#">999</a></div></td></tr></table>'
+                '<div class="comments"><div class="pager"><a href="#">1</a><a href="#">999</a></div></div>'
                 '<div class="pager"><a href="#">1</a><a href="#">2</a></div>'
                 f"{body_without_pager}"
             ),
