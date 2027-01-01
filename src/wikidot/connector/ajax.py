@@ -11,6 +11,7 @@ import ipaddress
 import json.decoder
 import math
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, overload
 from urllib.parse import urljoin, urlsplit, urlunsplit
@@ -29,7 +30,12 @@ from ..common.exceptions import (
     WikidotTransportSecurityException,
 )
 from ..util.async_helper import run_coroutine
-from ..util.http import calculate_backoff, sync_get_with_retry
+from ..util.http import (
+    _calculate_retry_delay,
+    _validate_optional_callable,
+    calculate_backoff,
+    sync_get_with_retry,
+)
 from ..util.stringutil import StringUtil
 
 
@@ -214,6 +220,10 @@ class AjaxModuleConnectorConfig:
         Explicit opt-in loopback/local target base URL. Defaults to real Wikidot routing.
     allow_insecure_session_transport_for : str | None, default None
         Exact Wikidot site UNIX name authorized to receive a session cookie over HTTP.
+    before_request : Callable[[], None] | None, default None
+        Optional callback invoked before every HTTP request attempt.
+    on_retry : Callable[[int, int | None, float], None] | None, default None
+        Optional callback invoked with (retry_count, status_code, delay_seconds) before every retry sleep.
     """
 
     request_timeout: int = 20
@@ -226,6 +236,8 @@ class AjaxModuleConnectorConfig:
     retry_max_retries: int = 3
     local_base_url: str | None = None
     allow_insecure_session_transport_for: str | None = None
+    before_request: Callable[[], None] | None = None
+    on_retry: Callable[[int, int | None, float], None] | None = None
 
     def __post_init__(self) -> None:
         _validate_positive_number_option("request_timeout", self.request_timeout)
@@ -240,6 +252,8 @@ class AjaxModuleConnectorConfig:
         self.allow_insecure_session_transport_for = _validate_optional_insecure_transport_site(
             self.allow_insecure_session_transport_for
         )
+        _validate_optional_callable("before_request", self.before_request)
+        _validate_optional_callable("on_retry", self.on_retry)
 
 
 def _validate_amc_config(config: object) -> AjaxModuleConnectorConfig:
@@ -351,7 +365,19 @@ def _local_url(config: AjaxModuleConnectorConfig, path: str) -> str | None:
 
 def _validate_amc_request_config(
     config: AjaxModuleConnectorConfig,
-) -> tuple[float, int, float, float, float, int, str | None]:
+) -> tuple[
+    float,
+    int,
+    float,
+    float,
+    float,
+    int,
+    str | None,
+    Callable[[], None] | None,
+    Callable[[int, int | None, float], None] | None,
+]:
+    _validate_optional_callable("before_request", config.before_request)
+    _validate_optional_callable("on_retry", config.on_retry)
     return (
         _validate_positive_number_option("request_timeout", config.request_timeout),
         _validate_positive_int_option("attempt_limit", config.attempt_limit),
@@ -360,6 +386,8 @@ def _validate_amc_request_config(
         _validate_non_negative_number_option("max_backoff", config.max_backoff),
         _validate_positive_int_option("semaphore_limit", config.semaphore_limit),
         _validate_optional_insecure_transport_site(config.allow_insecure_session_transport_for),
+        config.before_request,
+        config.on_retry,
     )
 
 
@@ -632,6 +660,8 @@ class AjaxModuleConnectorClient:
                 backoff_factor=self.config.backoff_factor,
                 follow_redirects=False,
                 raise_for_status=False,
+                before_request=self.config.before_request,
+                on_retry=self.config.on_retry,
             )
         except httpx.RequestError as exc:
             raise WikidotTransportSecurityException(
@@ -749,8 +779,14 @@ class AjaxModuleConnectorClient:
             max_backoff,
             semaphore_limit,
             allow_insecure_session_transport_for,
+            before_request,
+            on_retry,
         ) = _validate_amc_request_config(_require_amc_config(self.config))
         semaphore_instance = asyncio.Semaphore(semaphore_limit)
+
+        def _notify_retry(retry_count: int, status_code: int | None, delay: float) -> None:
+            if on_retry is not None:
+                on_retry(retry_count, status_code, delay)
 
         site_name = site_name if site_name is not None else self.site_name
         site_ssl_supported = site_ssl_supported if site_ssl_supported is not None else self.ssl_supported
@@ -792,6 +828,8 @@ class AjaxModuleConnectorClient:
                 try:
                     # Control concurrent execution with Semaphore
                     async with semaphore_instance:
+                        if before_request is not None:
+                            await asyncio.to_thread(before_request)
                         wd_logger.debug(f"Ajax Request: {request_url} -> {_mask_sensitive_data(request_body)}")
                         response = await client.post(
                             request_url,
@@ -836,24 +874,53 @@ class AjaxModuleConnectorClient:
                     # Raise exception if retry limit reached
                     if retry_count >= attempt_limit:
                         error_detail = str(response.status_code) if response is not None else str(e)
+                        if (
+                            isinstance(e, httpx.HTTPStatusError)
+                            and response is not None
+                            and response.status_code in {429, 503}
+                        ):
+                            # Record the server cooldown even though this request has no
+                            # attempts left, so shared rate limiters throttle sibling requests.
+                            cooldown = _calculate_retry_delay(
+                                retry_count - 1,
+                                response,
+                                retry_interval,
+                                backoff_factor,
+                                max_backoff,
+                            )
+                            _notify_retry(retry_count, response.status_code, cooldown)
                         wd_logger.error(f"AMC request failed: {error_detail} -> {_mask_sensitive_data(request_body)}")
                         raise AMCHttpStatusCodeException(
                             f"AMC request failed: {error_detail}",
                             response.status_code if response is not None else 999,
                         ) from e
 
-                    # Retry with exponential backoff interval
-                    backoff = _calculate_backoff(
-                        retry_count,
-                        retry_interval,
-                        backoff_factor,
-                        max_backoff,
-                    )
+                    # Retry with exponential backoff interval, honoring Retry-After on 429/503
+                    if (
+                        isinstance(e, httpx.HTTPStatusError)
+                        and response is not None
+                        and response.status_code in {429, 503}
+                    ):
+                        backoff = _calculate_retry_delay(
+                            retry_count - 1,
+                            response,
+                            retry_interval,
+                            backoff_factor,
+                            max_backoff,
+                        )
+                    else:
+                        backoff = _calculate_backoff(
+                            retry_count,
+                            retry_interval,
+                            backoff_factor,
+                            max_backoff,
+                        )
                     error_info = str(response.status_code) if response is not None else str(e)
                     wd_logger.info(
                         f"AMC request error: {error_info} "
                         f"(retry: {retry_count}, backoff: {backoff:.2f}s) -> {_mask_sensitive_data(request_body)}"
                     )
+                    _notify_retry(retry_count, response.status_code if response is not None else None, backoff)
                     await asyncio.sleep(backoff)
                     continue
 
@@ -874,6 +941,7 @@ class AjaxModuleConnectorClient:
                         max_backoff,
                     )
                     wd_logger.info(f"AMC responded with non-JSON data (retry: {retry_count}, backoff: {backoff:.2f}s)")
+                    _notify_retry(retry_count, response.status_code, backoff)
                     await asyncio.sleep(backoff)
                     continue
 
@@ -896,6 +964,7 @@ class AjaxModuleConnectorClient:
                     wd_logger.info(
                         f"AMC responded with invalid JSON data (retry: {retry_count}, backoff: {backoff:.2f}s)"
                     )
+                    _notify_retry(retry_count, response.status_code, backoff)
                     await asyncio.sleep(backoff)
                     continue
 
@@ -913,6 +982,7 @@ class AjaxModuleConnectorClient:
                         max_backoff,
                     )
                     wd_logger.info(f"AMC responded with empty data (retry: {retry_count}, backoff: {backoff:.2f}s)")
+                    _notify_retry(retry_count, response.status_code, backoff)
                     await asyncio.sleep(backoff)
                     continue
 
@@ -935,6 +1005,7 @@ class AjaxModuleConnectorClient:
                     wd_logger.info(
                         f"AMC response is missing status field (retry: {retry_count}, backoff: {backoff:.2f}s)"
                     )
+                    _notify_retry(retry_count, response.status_code, backoff)
                     await asyncio.sleep(backoff)
                     continue
 
@@ -953,6 +1024,7 @@ class AjaxModuleConnectorClient:
                     wd_logger.info(
                         f"AMC response status must be a string (retry: {retry_count}, backoff: {backoff:.2f}s)"
                     )
+                    _notify_retry(retry_count, response.status_code, backoff)
                     await asyncio.sleep(backoff)
                     continue
 
@@ -978,6 +1050,7 @@ class AjaxModuleConnectorClient:
                             max_backoff,
                         )
                     wd_logger.info(f'AMC is respond status: "{status}" (retry: {retry_count}, backoff: {backoff:.2f}s)')
+                    _notify_retry(retry_count, response.status_code, backoff)
                     await asyncio.sleep(backoff)
                     continue
 

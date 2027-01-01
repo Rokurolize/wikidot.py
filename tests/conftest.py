@@ -311,6 +311,24 @@ def page_listpages_empty() -> dict[str, Any]:
 
 
 @pytest.fixture
+def page_listpages_live_parent() -> dict[str, Any]:
+    """live ListPagesレスポンス (sandbox wdp-lpv-20261230-parent, 2026-12-30 capture)"""
+    return _load_json("page", "listpages_live_parent.json")
+
+
+@pytest.fixture
+def page_listpages_live_child() -> dict[str, Any]:
+    """live ListPagesレスポンス (sandbox lpvtest:wdp-lpv-20261230-child, 2026-12-30 capture)"""
+    return _load_json("page", "listpages_live_child.json")
+
+
+@pytest.fixture
+def page_listpages_live_plain() -> dict[str, Any]:
+    """live ListPagesレスポンス (sandbox wdp-lpv-20261230-plain, 2026-12-30 capture)"""
+    return _load_json("page", "listpages_live_plain.json")
+
+
+@pytest.fixture
 def page_viewsource() -> dict[str, Any]:
     """ソース取得レスポンス"""
     return _load_json("page", "viewsource.json")
@@ -651,6 +669,84 @@ def site_changes() -> dict[str, Any]:
 def site_changes_empty() -> dict[str, Any]:
     """サイト変更履歴（空）レスポンス"""
     return _load_json("site", "site_changes_empty.json")
+
+
+@pytest.fixture
+def site_members_live_all() -> dict[str, Any]:
+    """live MembersListModule group="" レスポンス (sandbox-for-codex, 2026-12-30 capture)"""
+    return _load_json("site", "members_live_all.json")
+
+
+@pytest.fixture
+def site_members_live_admins() -> dict[str, Any]:
+    """live MembersListModule group="admins" レスポンス (sandbox-for-codex, 2026-12-30 capture)"""
+    return _load_json("site", "members_live_admins.json")
+
+
+@pytest.fixture
+def site_members_live_moderators() -> dict[str, Any]:
+    """live MembersListModule group="moderators" レスポンス (sandbox-for-codex, 2026-12-30 capture)"""
+    return _load_json("site", "members_live_moderators.json")
+
+
+@pytest.fixture
+def site_count_pages_live_all() -> dict[str, Any]:
+    """live CountPagesModule pagetype="*" category="*" response (sandbox-for-codex, 2026-12-30 capture)"""
+    return _load_json("site", "count_pages_live_all.json")
+
+
+@pytest.fixture
+def site_count_pages_live_tags_a() -> dict[str, Any]:
+    """live CountPagesModule tags="a" response (sandbox-for-codex, 2026-12-30 capture)"""
+    return _load_json("site", "count_pages_live_tags_a.json")
+
+
+@pytest.fixture
+def site_count_pages_live_zero() -> dict[str, Any]:
+    """live CountPagesModule nonexistent-tag response (sandbox-for-codex, 2026-12-30 capture)"""
+    return _load_json("site", "count_pages_live_zero.json")
+
+
+@pytest.fixture
+def site_page_calendar_live_bare() -> dict[str, Any]:
+    """live PageCalendarModule bare response (sandbox-for-codex, 2026-12-30 capture)"""
+    return _load_json("site", "page_calendar_live_bare.json")
+
+
+@pytest.fixture
+def site_page_calendar_live_category_star() -> dict[str, Any]:
+    """live PageCalendarModule category="*" response (sandbox-for-codex, 2026-12-30 capture)"""
+    return _load_json("site", "page_calendar_live_category_star.json")
+
+
+@pytest.fixture
+def site_page_calendar_live_category_multi() -> dict[str, Any]:
+    """live PageCalendarModule category="_default,system" response (sandbox-for-codex, 2026-12-30 capture)"""
+    return _load_json("site", "page_calendar_live_category_multi.json")
+
+
+@pytest.fixture
+def site_wanted_live_default() -> dict[str, Any]:
+    """live WantedPagesModule default response prefix (sandbox-for-codex, 2026-12-30 capture)"""
+    return _load_json("site", "wanted_live_default_excerpt.json")
+
+
+@pytest.fixture
+def site_wanted_live_p2() -> dict[str, Any]:
+    """live WantedPagesModule p=2 response prefix (sandbox-for-codex, 2026-12-30 capture)"""
+    return _load_json("site", "wanted_live_p2_excerpt.json")
+
+
+@pytest.fixture
+def site_wanted_live_embed() -> dict[str, Any]:
+    """live WantedPagesModule embed="true" response prefix (sandbox-for-codex, 2026-12-30 capture)"""
+    return _load_json("site", "wanted_live_embed_excerpt.json")
+
+
+@pytest.fixture
+def site_wanted_live_p2_embed() -> dict[str, Any]:
+    """live WantedPagesModule p=2 embed="true" response prefix (sandbox-for-codex, 2026-12-30 capture)"""
+    return _load_json("site", "wanted_live_p2_embed_excerpt.json")
 
 
 @pytest.fixture

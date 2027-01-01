@@ -355,6 +355,18 @@ class SiteMember:
         ------
         ValueError
             If an invalid group is specified
+
+        Notes
+        -----
+        Row markup was verified live 2026-12-30 on
+        sandbox-for-codex.wikidot.com (4 members, 2 admins, 1 moderator):
+        ``group=""`` rows carry ``span.printuser.avatarhover`` plus a
+        ``since <span class="odate ...">`` join-date cell; ``group="admins"``
+        rows carry an empty second cell, or "Master Administrator" text for
+        the master admin, and no join date; ``group="moderators"`` rows have
+        a single cell. Single-page responses render no ``div.pager`` (only an
+        empty centered div), so multi-page pager markup remains unverified
+        on a site too small to paginate, as with the admin-panel listings.
         """
         if group is None:
             group = ""

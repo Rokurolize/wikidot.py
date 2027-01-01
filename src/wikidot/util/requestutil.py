@@ -1,5 +1,6 @@
 import asyncio
 import math
+from collections.abc import Callable
 from contextlib import AsyncExitStack
 from typing import TYPE_CHECKING
 from urllib.parse import urlparse
@@ -14,8 +15,10 @@ from ..connector.ajax import (
 )
 from .async_helper import run_coroutine
 from .http import (
+    _calculate_retry_delay,
     _is_retryable_status,
     _validate_non_negative_number_option,
+    _validate_optional_callable,
     _validate_positive_int_option,
     calculate_backoff,
 )
@@ -47,7 +50,20 @@ def _validate_request_header_object(header: object) -> AjaxRequestHeader:
 
 def _validate_request_config(
     config: AjaxModuleConnectorConfig,
-) -> tuple[float, int, float, float, float, int]:
+) -> tuple[
+    float,
+    int,
+    float,
+    float,
+    float,
+    int,
+    Callable[[], None] | None,
+    Callable[[int, int | None, float], None] | None,
+]:
+    before_request = getattr(config, "before_request", None)
+    on_retry = getattr(config, "on_retry", None)
+    _validate_optional_callable("before_request", before_request)
+    _validate_optional_callable("on_retry", on_retry)
     return (
         _validate_positive_number_option("request_timeout", getattr(config, "request_timeout", None)),
         _validate_positive_int_option("attempt_limit", getattr(config, "attempt_limit", None)),
@@ -55,6 +71,8 @@ def _validate_request_config(
         _validate_non_negative_number_option("backoff_factor", getattr(config, "backoff_factor", None)),
         _validate_non_negative_number_option("max_backoff", getattr(config, "max_backoff", None)),
         _validate_positive_int_option("semaphore_limit", getattr(config, "semaphore_limit", None)),
+        before_request,
+        on_retry,
     )
 
 
@@ -155,8 +173,26 @@ class RequestUtil:
             backoff_factor,
             max_backoff,
             semaphore_limit,
+            before_request,
+            on_retry,
         ) = _validate_request_config(_validate_request_config_object(config))
         semaphore = asyncio.Semaphore(semaphore_limit)
+
+        def _notify_retry(retry_count: int, status_code: int | None, delay: float) -> None:
+            if on_retry is not None:
+                on_retry(retry_count, status_code, delay)
+
+        def _notify_terminal_cooldown(attempt: int, response: httpx.Response) -> None:
+            if response.status_code not in {429, 503}:
+                return
+            backoff = _calculate_retry_delay(
+                attempt,
+                response,
+                retry_interval,
+                backoff_factor,
+                max_backoff,
+            )
+            _notify_retry(attempt + 1, response.status_code, backoff)
 
         def _get_headers() -> dict[str, str]:
             header = _validate_request_header_object(client.amc_client.header)
@@ -183,6 +219,8 @@ class RequestUtil:
                 attempt = 0
                 while True:
                     try:
+                        if before_request is not None:
+                            await asyncio.to_thread(before_request)
                         headers = _get_headers_for_url(url)
                         response = await http_client.get(url, headers=headers)
                         if headers is not None and 300 <= response.status_code < 400:
@@ -192,17 +230,19 @@ class RequestUtil:
                         response.raise_for_status()
                         return response
                     except httpx.HTTPStatusError as e:
-                        # Don't retry 4xx errors - they are client errors that won't change on retry
                         if not _is_retryable_status(e.response.status_code):
                             raise
                         if attempt >= attempt_limit - 1:
+                            _notify_terminal_cooldown(attempt, e.response)
                             raise
-                        backoff = calculate_backoff(
-                            attempt + 1,
+                        backoff = _calculate_retry_delay(
+                            attempt,
+                            e.response,
                             retry_interval,
                             backoff_factor,
                             max_backoff,
                         )
+                        _notify_retry(attempt + 1, e.response.status_code, backoff)
                         await asyncio.sleep(backoff)
                         attempt += 1
                     except (httpx.TimeoutException, httpx.NetworkError):
@@ -214,6 +254,7 @@ class RequestUtil:
                             backoff_factor,
                             max_backoff,
                         )
+                        _notify_retry(attempt + 1, None, backoff)
                         await asyncio.sleep(backoff)
                         attempt += 1
 
@@ -222,6 +263,8 @@ class RequestUtil:
                 attempt = 0
                 while True:
                     try:
+                        if before_request is not None:
+                            await asyncio.to_thread(before_request)
                         headers = _get_headers_for_url(url)
                         response = await http_client.post(url, headers=headers)
                         if headers is not None and 300 <= response.status_code < 400:
@@ -231,17 +274,19 @@ class RequestUtil:
                         response.raise_for_status()
                         return response
                     except httpx.HTTPStatusError as e:
-                        # Don't retry 4xx errors - they are client errors that won't change on retry
                         if not _is_retryable_status(e.response.status_code):
                             raise
                         if attempt >= attempt_limit - 1:
+                            _notify_terminal_cooldown(attempt, e.response)
                             raise
-                        backoff = calculate_backoff(
-                            attempt + 1,
+                        backoff = _calculate_retry_delay(
+                            attempt,
+                            e.response,
                             retry_interval,
                             backoff_factor,
                             max_backoff,
                         )
+                        _notify_retry(attempt + 1, e.response.status_code, backoff)
                         await asyncio.sleep(backoff)
                         attempt += 1
                     except (httpx.TimeoutException, httpx.NetworkError):
@@ -253,6 +298,7 @@ class RequestUtil:
                             backoff_factor,
                             max_backoff,
                         )
+                        _notify_retry(attempt + 1, None, backoff)
                         await asyncio.sleep(backoff)
                         attempt += 1
 

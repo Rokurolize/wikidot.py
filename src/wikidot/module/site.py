@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 
 import httpx
 from bs4 import BeautifulSoup, Tag
+from bs4.element import NavigableString
 
 if sys.version_info >= (3, 12):  # pragma: no cover - Python >=3.12 compatibility branch
     from typing import Unpack
@@ -18,7 +19,7 @@ else:  # pragma: no cover - Python <3.12 compatibility branch
 
 from ..common import exceptions
 from ..common.logger import logger
-from ..connector.ajax import AjaxModuleConnectorConfig, _local_url, _validate_amc_request_bodies
+from ..connector.ajax import AjaxModuleConnectorConfig, _local_url, _validate_amc_request_bodies, require_body
 from ..util.http import sync_get_with_retry
 from ..util.parser import odate as odate_parser
 from ..util.parser import user as user_parser
@@ -716,6 +717,44 @@ class PageSourceResult:
         }
 
 
+@dataclass(frozen=True)
+class PageCalendarMonth:
+    """
+    Page count for one month of a site archive calendar
+
+    Attributes
+    ----------
+    month : int
+        Month number (1-12)
+    count : int
+        Number of pages in the month, as reported by Wikidot
+    """
+
+    month: int
+    count: int
+
+
+@dataclass(frozen=True)
+class PageCalendarYear:
+    """
+    Page counts for one year of a site archive calendar
+
+    Attributes
+    ----------
+    year : int
+        Four-digit year
+    count : int
+        Number of pages in the year, as reported by Wikidot
+    months : tuple[PageCalendarMonth, ...]
+        Per-month counts in the order Wikidot returns them (newest month
+        first). Months with no pages are absent.
+    """
+
+    year: int
+    count: int
+    months: tuple[PageCalendarMonth, ...] = ()
+
+
 class SitePagesAccessor:
     """
     A class that provides operations on page collections within a site
@@ -753,6 +792,172 @@ class SitePagesAccessor:
         """
         query = SearchPagesQuery(**kwargs)
         return PageCollection.search_pages(self.site, query)
+
+    #: SearchPagesQuery fields that select pages. Ordering, pagination and
+    #: layout fields do not affect a count and are not sent.
+    _COUNT_FIELDS = frozenset(
+        {
+            "pagetype",
+            "category",
+            "tags",
+            "parent",
+            "link_to",
+            "created_at",
+            "updated_at",
+            "created_by",
+            "rating",
+            "votes",
+            "name",
+            "fullname",
+            "range",
+        }
+    )
+
+    def count(self, **kwargs: Unpack[SearchPagesQueryParams]) -> int:
+        """
+        Count pages within a site matching search conditions
+
+        Receives the same keyword arguments as `search()`, converts them to
+        a SearchPagesQuery object, and asks Wikidot's CountPagesModule for
+        the number of matching pages without retrieving the pages
+        themselves. Only the page-selecting fields are sent; ordering,
+        pagination and layout fields are ignored because they do not
+        affect the count.
+
+        Parameters
+        ----------
+        **kwargs : Unpack[SearchPagesQueryParams]
+            Search condition keyword arguments. See SearchPagesQueryParams
+            for details.
+
+        Returns
+        -------
+        int
+            Number of pages matching the conditions
+
+        Raises
+        ------
+        NoElementException
+            When the count cannot be parsed from the response body
+
+        Notes
+        -----
+        Verified live on 2026-12-30 against sandbox-for-codex.wikidot.com:
+        ``list/CountPagesModule`` with ``module_body="%%count%%"`` renders
+        the count as the sole paragraph of ``div.list-pages-box`` and
+        honours the ListPages selection criteria (category, tags, fullname
+        and created_by were exercised; a nonexistent tag or user counts 0,
+        and ``limit`` does not cap the count). The SearchPagesQuery
+        defaults (``pagetype="*"``, ``category="*"``) count every page,
+        matching what `search()` would return.
+        """
+        query = SearchPagesQuery(**kwargs)
+        criteria = {key: value for key, value in query.as_dict().items() if key in self._COUNT_FIELDS}
+        body: dict[str, Any] = {
+            "moduleName": "list/CountPagesModule",
+            "module_body": "%%count%%",
+            **criteria,
+        }
+        response = self.site.amc_request([body])[0]
+        html = BeautifulSoup(require_body(response, "list/CountPagesModule"), "lxml")
+        count_elem = html.select_one("div.list-pages-box p")
+        text = count_elem.get_text(strip=True) if count_elem is not None else ""
+        if re.fullmatch(r"[0-9]+", text) is None:
+            raise exceptions.NoElementException(
+                f"Page count is not found for site: {self.site.unix_name} (body text: {text!r})"
+            )
+        return int(text)
+
+    #: Archive link forms in PageCalendarModule output: ``//date/2026``
+    #: for a year and ``//date/2026.12`` for a month (the month is not
+    #: zero-padded). A ``tags`` request parameter only prefixes these
+    #: links with ``//tag/<tag>`` and does not filter the counts, so this
+    #: library does not send it.
+    _CALENDAR_LINK_RE = re.compile(r"/date/([0-9]{4})(?:\.([0-9]{1,2}))?$")
+    _CALENDAR_COUNT_RE = re.compile(r"\(([0-9]+)\)\s*$")
+
+    @classmethod
+    def _parse_calendar_link(cls, link: Tag | NavigableString | None) -> tuple[int, int | None, int] | None:
+        """Parse one calendar archive link into (year, month or None, count)."""
+        if not isinstance(link, Tag):
+            return None
+        href_match = cls._CALENDAR_LINK_RE.search(str(link.get("href") or ""))
+        count_match = cls._CALENDAR_COUNT_RE.search(link.get_text(strip=True))
+        if href_match is None or count_match is None:
+            return None
+        month = int(href_match.group(2)) if href_match.group(2) is not None else None
+        return int(href_match.group(1)), month, int(count_match.group(1))
+
+    def calendar(self, category: str | None = None) -> tuple[PageCalendarYear, ...]:
+        """
+        Get per-year and per-month page counts for the site archive
+
+        Asks Wikidot's PageCalendarModule for the archive calendar: how
+        many pages fall in each year and month, newest first. Months with
+        no pages are absent from the result.
+
+        Parameters
+        ----------
+        category : str | None, default None
+            Category to count. None sends no category, which counts the
+            ``_default`` category (the module default). ``"*"`` counts
+            every category, and a comma-separated list such as
+            ``"_default,system"`` counts those categories together.
+
+        Returns
+        -------
+        tuple[PageCalendarYear, ...]
+            Year entries in the order Wikidot returns them (newest year
+            first), each with its month entries
+
+        Raises
+        ------
+        ValueError
+            When ``category`` is neither None nor a non-empty string
+        NoElementException
+            When the calendar cannot be parsed from the response body
+
+        Notes
+        -----
+        Verified live on 2026-12-30 against sandbox-for-codex.wikidot.com:
+        ``list/PageCalendarModule`` renders ``div.page-calendar-box`` with
+        one nested list per year; year links are ``//date/<year>`` with
+        text ``<year> (<count>)`` and month links ``//date/<year>.<month>``
+        (month not zero-padded) with text ``<Month name> (<count>)``.
+        A bare request and ``category="_default"`` returned identical
+        counts, ``category="*"`` counted more pages across more months,
+        a comma-separated category list summed its categories, and a
+        nonexistent category answered ``not_ok``. The module's ``tags``
+        parameter does not filter the counts; it only prefixes the
+        archive links with ``//tag/<tag>``, so it is not exposed here.
+        """
+        if category is not None and (not isinstance(category, str) or not category.strip()):
+            raise ValueError("category must be a non-empty string or None")
+        body: dict[str, Any] = {"moduleName": "list/PageCalendarModule"}
+        if category is not None:
+            body["category"] = category
+        response = self.site.amc_request([body])[0]
+        html = BeautifulSoup(require_body(response, "list/PageCalendarModule"), "lxml")
+        box = html.select_one("div.page-calendar-box")
+        if box is None:
+            raise exceptions.NoElementException(f"Page calendar is not found for site: {self.site.unix_name}")
+        years: list[PageCalendarYear] = []
+        for year_item in box.select(":scope > ul > li"):
+            parsed_year = self._parse_calendar_link(year_item.find("a", recursive=False))
+            if parsed_year is None or parsed_year[1] is not None:
+                raise exceptions.NoElementException(
+                    f"Page calendar year is not parseable for site: {self.site.unix_name}"
+                )
+            months: list[PageCalendarMonth] = []
+            for month_item in year_item.select(":scope > ul > li"):
+                parsed_month = self._parse_calendar_link(month_item.find("a", recursive=False))
+                if parsed_month is None or parsed_month[1] is None:
+                    raise exceptions.NoElementException(
+                        f"Page calendar month is not parseable for site: {self.site.unix_name}"
+                    )
+                months.append(PageCalendarMonth(month=parsed_month[1], count=parsed_month[2]))
+            years.append(PageCalendarYear(year=parsed_year[0], count=parsed_year[2], months=tuple(months)))
+        return tuple(years)
 
     @staticmethod
     def _normalize_required_tags(required_tags: str | list[str] | None) -> set[str]:
@@ -1553,6 +1758,8 @@ class Site:
                 backoff_factor=config.backoff_factor,
                 follow_redirects=True,
                 raise_for_status=False,
+                before_request=config.before_request,
+                on_retry=config.on_retry,
             )
         else:
             try:
@@ -1565,6 +1772,8 @@ class Site:
                     backoff_factor=config.backoff_factor,
                     follow_redirects=True,
                     raise_for_status=False,
+                    before_request=config.before_request,
+                    on_retry=config.on_retry,
                 )
             except httpx.RequestError:
                 response = sync_get_with_retry(
@@ -1576,6 +1785,8 @@ class Site:
                     backoff_factor=config.backoff_factor,
                     follow_redirects=True,
                     raise_for_status=False,
+                    before_request=config.before_request,
+                    on_retry=config.on_retry,
                 )
 
         source = response.text
@@ -2039,7 +2250,7 @@ class Site:
         def iter_changes(html: BeautifulSoup, page_no: int) -> Iterator[SiteChange]:
             change_index = 0
             for item in html.select("div.changes-list-item"):
-                if item.find_parent("table") is not None:
+                if item.find_parent("div", class_="changes-list-item") is not None:
                     continue
 
                 change_index += 1
@@ -2054,7 +2265,7 @@ class Site:
 
                 metadata_row = rows[0]
 
-                comment_elem = rows[1].find("td", class_="comments", recursive=False) if len(rows) > 1 else None
+                comment_elem = item.find("div", class_="comments", recursive=False)
                 comment = comment_elem.get_text(" ", strip=True) if comment_elem else None
                 if comment == "":
                     comment = None
@@ -2132,7 +2343,7 @@ class Site:
 
         def is_in_comment_cell(element: Tag) -> bool:
             for ancestor in element.parents:
-                if ancestor.name == "td" and "comments" in class_values(ancestor):
+                if ancestor.name == "div" and "comments" in class_values(ancestor):
                     return True
             return False
 

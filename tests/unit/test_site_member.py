@@ -944,6 +944,63 @@ class TestSiteMemberGet:
         call_args = site.amc_request_with_retry.call_args[0][0][0]
         assert call_args["group"] == ""
 
+    def test_get_members_live_all_shape(self, site_members_live_all: dict[str, Any]):
+        """live MembersListModule group="" body (sandbox-for-codex.wikidot.com, captured 2026-12-30)
+
+        4人のメンバー行はprintuser avatarhoverと "since" odate加入日時セルを持ち、
+        単一ページではpagerが描画されないため追加リクエストは発生しない。
+        """
+        site = _site()
+        site.amc_request_with_retry.return_value = (self._members_response(site_members_live_all["body"]),)
+
+        members = SiteMember.get(site, "")
+
+        assert [(m.user.id, m.user.name, m.user.unix_name, m.joined_at) for m in members] == [
+            (8955132, "scpaiueouiuiuiui", "scpaiueouiuiuiui", datetime(2026, 5, 12, 10, 24, 28)),
+            (5700026, "Rokurokubi", "rokurokubi", datetime(2026, 5, 12, 10, 30, 12)),
+            (10382670, "lambert-eggman", "lambert-eggman", datetime(2026, 5, 25, 14, 40, 12)),
+            (10382659, "voted-fated-smuggler", "voted-fated-smuggler", datetime(2026, 12, 22, 1, 46, 34)),
+        ]
+        site.amc_request_with_retry.assert_called_once_with(
+            [{"moduleName": "membership/MembersListModule", "page": 1, "group": ""}]
+        )
+
+    def test_get_members_live_admins_shape(self, site_members_live_admins: dict[str, Any]):
+        """live MembersListModule group="admins" body (sandbox-for-codex.wikidot.com, captured 2026-12-30)
+
+        管理者行の2列目は空、またはマスター管理者の "Master Administrator" テキストで、
+        odateがないためjoined_atはNoneになる。
+        """
+        site = _site()
+        site.amc_request_with_retry.return_value = (self._members_response(site_members_live_admins["body"]),)
+
+        members = SiteMember.get(site, "admins")
+
+        assert [(m.user.id, m.user.name, m.user.unix_name, m.joined_at) for m in members] == [
+            (5700026, "Rokurokubi", "rokurokubi", None),
+            (8955132, "scpaiueouiuiuiui", "scpaiueouiuiuiui", None),
+        ]
+        site.amc_request_with_retry.assert_called_once_with(
+            [{"moduleName": "membership/MembersListModule", "page": 1, "group": "admins"}]
+        )
+
+    def test_get_members_live_moderators_shape(self, site_members_live_moderators: dict[str, Any]):
+        """live MembersListModule group="moderators" body (sandbox-for-codex.wikidot.com, captured 2026-12-30)
+
+        モデレーター行はprintuserセルのみの1列で、joined_atはNoneになる。
+        """
+        site = _site()
+        site.amc_request_with_retry.return_value = (self._members_response(site_members_live_moderators["body"]),)
+
+        members = SiteMember.get(site, "moderators")
+
+        assert [(m.user.id, m.user.name, m.user.unix_name, m.joined_at) for m in members] == [
+            (10382670, "lambert-eggman", "lambert-eggman", None),
+        ]
+        site.amc_request_with_retry.assert_called_once_with(
+            [{"moduleName": "membership/MembersListModule", "page": 1, "group": "moderators"}]
+        )
+
 
 class TestSiteMemberChangeGroup:
     """SiteMember._change_groupのテスト"""

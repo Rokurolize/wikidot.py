@@ -1,6 +1,8 @@
 """AMCクライアントのユニットテスト"""
 
 import copy
+from email.utils import formatdate
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
@@ -319,6 +321,21 @@ class TestAjaxModuleConnectorConfig:
         with pytest.raises(ValueError, match="allow_insecure_session_transport_for must be"):
             AjaxModuleConnectorConfig(allow_insecure_session_transport_for=value)
 
+    def test_accepts_callable_hooks(self) -> None:
+        before_request = lambda: None  # noqa: E731
+        on_retry = lambda retry_count, status_code, delay: None  # noqa: E731
+
+        config = AjaxModuleConnectorConfig(before_request=before_request, on_retry=on_retry)
+
+        assert config.before_request is before_request
+        assert config.on_retry is on_retry
+
+    @pytest.mark.parametrize("field", ["before_request", "on_retry"])
+    @pytest.mark.parametrize("value", [True, False, 0, 1, "hook", object()])
+    def test_rejects_non_callable_hooks(self, field: str, value: Any) -> None:
+        with pytest.raises(ValueError, match=rf"{field} must be callable or None"):
+            AjaxModuleConnectorConfig(**{field: value})
+
 
 class TestAjaxModuleConnectorClientInit:
     """AjaxModuleConnectorClient初期化のテスト"""
@@ -459,6 +476,26 @@ class TestAjaxModuleConnectorClientInit:
         client = AjaxModuleConnectorClient(site_name="test-site")
 
         assert client.ssl_supported is False
+
+    def test_connector_probe_passes_config_hooks_to_sync_get(self, httpx_mock: HTTPXMock) -> None:
+        httpx_mock.add_response(url="https://test-site.wikidot.com", status_code=500)
+        httpx_mock.add_response(url="https://test-site.wikidot.com", status_code=200)
+        before_calls: list[str] = []
+        retry_calls: list[tuple[int, int | None, float]] = []
+        config = AjaxModuleConnectorConfig(
+            attempt_limit=3,
+            retry_interval=0,
+            before_request=lambda: before_calls.append("before"),
+            on_retry=lambda retry_count, status_code, delay: retry_calls.append((retry_count, status_code, delay)),
+        )
+
+        with patch("wikidot.util.http.time.sleep") as mock_sleep:
+            client = AjaxModuleConnectorClient(site_name="test-site", config=config)
+
+        assert client.ssl_supported is True
+        assert before_calls == ["before", "before"]
+        assert retry_calls == [(1, 500, 0.0)]
+        mock_sleep.assert_called_once_with(0.0)
 
     def test_site_not_found(self, httpx_mock: HTTPXMock) -> None:
         """存在しないサイトはNotFoundException"""
@@ -1654,6 +1691,242 @@ class TestAjaxModuleConnectorClientRequest:
         sent_body = httpx_mock.get_requests()[0].content.decode()
         assert "page_id=123" in sent_body
         assert "moduleName=Test" in sent_body
+
+    @pytest.mark.parametrize("status_code", [429, 503])
+    def test_retry_after_integer_seconds_is_honored(self, httpx_mock: HTTPXMock, status_code: int) -> None:
+        httpx_mock.add_response(
+            url="https://www.wikidot.com/ajax-module-connector.php",
+            status_code=status_code,
+            headers={"Retry-After": "7"},
+        )
+        httpx_mock.add_response(
+            url="https://www.wikidot.com/ajax-module-connector.php",
+            json={"status": "ok", "body": ""},
+        )
+        config = AjaxModuleConnectorConfig(retry_interval=0.01, max_backoff=2.0)
+        client = AjaxModuleConnectorClient(site_name="www", config=config)
+
+        with patch("wikidot.connector.ajax.asyncio.sleep", new_callable=AsyncMock) as mock_sleep:
+            responses = client.request([{"moduleName": "Test"}])
+
+        assert len(responses) == 1
+        assert len(httpx_mock.get_requests()) == 2
+        delay = mock_sleep.call_args.args[0]
+        assert delay >= 7.0
+        assert mock_sleep.call_count == 1
+
+    @pytest.mark.parametrize("status_code", [429, 503])
+    def test_retry_after_http_date_is_honored(
+        self,
+        httpx_mock: HTTPXMock,
+        monkeypatch: pytest.MonkeyPatch,
+        status_code: int,
+    ) -> None:
+        monkeypatch.setattr("wikidot.util.http.time", SimpleNamespace(time=lambda: 1700000000.0))
+        retry_after = formatdate(1700000012, usegmt=True)
+        httpx_mock.add_response(
+            url="https://www.wikidot.com/ajax-module-connector.php",
+            status_code=status_code,
+            headers={"Retry-After": retry_after},
+        )
+        httpx_mock.add_response(
+            url="https://www.wikidot.com/ajax-module-connector.php",
+            json={"status": "ok", "body": ""},
+        )
+        config = AjaxModuleConnectorConfig(retry_interval=0.01, max_backoff=2.0)
+        client = AjaxModuleConnectorClient(site_name="www", config=config)
+
+        with patch("wikidot.connector.ajax.asyncio.sleep", new_callable=AsyncMock) as mock_sleep:
+            responses = client.request([{"moduleName": "Test"}])
+
+        assert len(responses) == 1
+        assert len(httpx_mock.get_requests()) == 2
+        delay = mock_sleep.call_args.args[0]
+        assert delay >= 12.0
+        assert mock_sleep.call_count == 1
+
+    @pytest.mark.parametrize("status_code", [429, 503])
+    @pytest.mark.parametrize("headers", [{}, {"Retry-After": "not-a-date"}])
+    def test_invalid_retry_after_falls_back_to_exponential_backoff(
+        self,
+        httpx_mock: HTTPXMock,
+        status_code: int,
+        headers: dict[str, str],
+    ) -> None:
+        httpx_mock.add_response(
+            url="https://www.wikidot.com/ajax-module-connector.php",
+            status_code=status_code,
+            headers=headers,
+        )
+        httpx_mock.add_response(
+            url="https://www.wikidot.com/ajax-module-connector.php",
+            json={"status": "ok", "body": ""},
+        )
+        config = AjaxModuleConnectorConfig(retry_interval=1.0, max_backoff=60.0)
+        client = AjaxModuleConnectorClient(site_name="www", config=config)
+
+        with patch("wikidot.connector.ajax.asyncio.sleep", new_callable=AsyncMock) as mock_sleep:
+            responses = client.request([{"moduleName": "Test"}])
+
+        assert len(responses) == 1
+        assert len(httpx_mock.get_requests()) == 2
+        delay = mock_sleep.call_args.args[0]
+        assert 1.0 <= delay <= 1.1
+
+    def test_non_429_503_http_error_ignores_retry_after(self, httpx_mock: HTTPXMock) -> None:
+        httpx_mock.add_response(
+            url="https://www.wikidot.com/ajax-module-connector.php",
+            status_code=500,
+            headers={"Retry-After": "7"},
+        )
+        httpx_mock.add_response(
+            url="https://www.wikidot.com/ajax-module-connector.php",
+            json={"status": "ok", "body": ""},
+        )
+        config = AjaxModuleConnectorConfig(retry_interval=1.0, max_backoff=60.0)
+        client = AjaxModuleConnectorClient(site_name="www", config=config)
+
+        with patch("wikidot.connector.ajax.asyncio.sleep", new_callable=AsyncMock) as mock_sleep:
+            responses = client.request([{"moduleName": "Test"}])
+
+        assert len(responses) == 1
+        delay = mock_sleep.call_args.args[0]
+        assert 1.0 <= delay <= 1.1
+
+    @pytest.mark.parametrize("failures", [0, 1, 2])
+    def test_before_request_called_once_per_attempt(self, httpx_mock: HTTPXMock, failures: int) -> None:
+        for _ in range(failures):
+            httpx_mock.add_response(
+                url="https://www.wikidot.com/ajax-module-connector.php",
+                status_code=500,
+            )
+        httpx_mock.add_response(
+            url="https://www.wikidot.com/ajax-module-connector.php",
+            json={"status": "ok", "body": ""},
+        )
+        calls: list[str] = []
+        config = AjaxModuleConnectorConfig(
+            attempt_limit=5,
+            retry_interval=0,
+            before_request=lambda: calls.append("before"),
+        )
+        client = AjaxModuleConnectorClient(site_name="www", config=config)
+
+        with patch("wikidot.connector.ajax.asyncio.sleep", new_callable=AsyncMock):
+            client.request([{"moduleName": "Test"}])
+
+        assert len(calls) == failures + 1
+        assert len(httpx_mock.get_requests()) == failures + 1
+
+    def test_on_retry_reports_http_retry_before_sleep(self, httpx_mock: HTTPXMock) -> None:
+        httpx_mock.add_response(
+            url="https://www.wikidot.com/ajax-module-connector.php",
+            status_code=429,
+            headers={"Retry-After": "3"},
+        )
+        httpx_mock.add_response(
+            url="https://www.wikidot.com/ajax-module-connector.php",
+            json={"status": "ok", "body": ""},
+        )
+        events: list[tuple[Any, ...]] = []
+        config = AjaxModuleConnectorConfig(
+            attempt_limit=3,
+            retry_interval=0,
+            on_retry=lambda retry_count, status_code, delay: events.append(("retry", retry_count, status_code, delay)),
+        )
+        client = AjaxModuleConnectorClient(site_name="www", config=config)
+
+        async def record_sleep(delay: float) -> None:
+            events.append(("sleep", delay))
+
+        with patch("wikidot.connector.ajax.asyncio.sleep", new_callable=AsyncMock, side_effect=record_sleep):
+            client.request([{"moduleName": "Test"}])
+
+        assert events == [("retry", 1, 429, 3.0), ("sleep", 3.0)]
+
+    def test_on_retry_reports_network_retry_with_none_status(self, httpx_mock: HTTPXMock) -> None:
+        httpx_mock.add_exception(httpx.ConnectError("connection failed"))
+        httpx_mock.add_response(
+            url="https://www.wikidot.com/ajax-module-connector.php",
+            json={"status": "ok", "body": ""},
+        )
+        calls: list[tuple[int, int | None, float]] = []
+        config = AjaxModuleConnectorConfig(
+            attempt_limit=3,
+            retry_interval=0,
+            on_retry=lambda retry_count, status_code, delay: calls.append((retry_count, status_code, delay)),
+        )
+        client = AjaxModuleConnectorClient(site_name="www", config=config)
+
+        with patch("wikidot.connector.ajax.asyncio.sleep", new_callable=AsyncMock):
+            client.request([{"moduleName": "Test"}])
+
+        assert calls == [(1, None, 0.0)]
+
+    def test_on_retry_reports_json_decode_retry_with_response_status(self, httpx_mock: HTTPXMock) -> None:
+        httpx_mock.add_response(
+            url="https://www.wikidot.com/ajax-module-connector.php",
+            text="not json",
+        )
+        httpx_mock.add_response(
+            url="https://www.wikidot.com/ajax-module-connector.php",
+            json={"status": "ok", "body": ""},
+        )
+        calls: list[tuple[int, int | None, float]] = []
+        config = AjaxModuleConnectorConfig(
+            attempt_limit=3,
+            retry_interval=0,
+            on_retry=lambda retry_count, status_code, delay: calls.append((retry_count, status_code, delay)),
+        )
+        client = AjaxModuleConnectorClient(site_name="www", config=config)
+
+        with patch("wikidot.connector.ajax.asyncio.sleep", new_callable=AsyncMock):
+            client.request([{"moduleName": "Test"}])
+
+        assert calls == [(1, 200, 0.0)]
+
+    def test_on_retry_increments_retry_count(self, httpx_mock: HTTPXMock) -> None:
+        httpx_mock.add_response(
+            url="https://www.wikidot.com/ajax-module-connector.php",
+            status_code=500,
+        )
+        httpx_mock.add_response(
+            url="https://www.wikidot.com/ajax-module-connector.php",
+            status_code=503,
+        )
+        httpx_mock.add_response(
+            url="https://www.wikidot.com/ajax-module-connector.php",
+            json={"status": "ok", "body": ""},
+        )
+        calls: list[tuple[int, int | None, float]] = []
+        config = AjaxModuleConnectorConfig(
+            attempt_limit=4,
+            retry_interval=0,
+            on_retry=lambda retry_count, status_code, delay: calls.append((retry_count, status_code, delay)),
+        )
+        client = AjaxModuleConnectorClient(site_name="www", config=config)
+
+        with patch("wikidot.connector.ajax.asyncio.sleep", new_callable=AsyncMock):
+            client.request([{"moduleName": "Test"}])
+
+        assert calls == [(1, 500, 0.0), (2, 503, 0.0)]
+
+    @pytest.mark.parametrize("field", ["before_request", "on_retry"])
+    @pytest.mark.parametrize("value", [True, 0, "hook", object()])
+    def test_request_rejects_mutated_non_callable_hook_before_request(
+        self,
+        httpx_mock: HTTPXMock,
+        field: str,
+        value: Any,
+    ) -> None:
+        config = AjaxModuleConnectorConfig(retry_interval=0)
+        setattr(config, field, value)
+        client = AjaxModuleConnectorClient(site_name="www", config=config)
+
+        with pytest.raises(ValueError, match=rf"{field} must be callable or None"):
+            client.request([{"moduleName": "TestModule"}])
+
+        assert httpx_mock.get_requests() == []
 
 
 class TestAjaxModuleConnectorClientFormErrors:

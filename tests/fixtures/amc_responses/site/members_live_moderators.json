@@ -1,0 +1,8 @@
+{
+  "status": "ok",
+  "CURRENT_TIMESTAMP": 1798638474,
+  "body": "\n<div id=\"ml-897462\">\n\t\t<table>\n\t\t\t\t\t\t\t\t<tr>\n\t\t\t\t<td><span class=\"printuser avatarhover\"><a href=\"https://www.wikidot.com/user:info/lambert-eggman\" onclick=\"WIKIDOT.page.listeners.userInfo(10382670); return false;\"  ><img class=\"small\" src=\"https://www.wikidot.com/avatar.php?userid=10382670&amp;size=small\" alt=\"lambert-eggman\" style=\"background-image:url(https://www.wikidot.com/userkarma.php?u=10382670)\"/></a><a href=\"https://www.wikidot.com/user:info/lambert-eggman\" onclick=\"WIKIDOT.page.listeners.userInfo(10382670); return false;\" >lambert-eggman</a></span></td>\n\t\t\t\t\t\t\t\t\t\t\t</tr>\n\t\t\t</table>\n\t\n\t<script type=\"text/javascript\">\n\t\tfunction updateMemberList897462(pageNo) {\n\t\t\tvar p = {};\n\t\t\t\n\t\t\tp.group     = 'moderators';\n\t\t\tp.order     = 'joined';\n\t\t\t\t\t\t\n\t\t\tvar containerElId = 'ml-897462';\n\t\t\t\n\t\t\tp.page = pageNo;\n\t\t\tOZONE.ajax.requestModule(\"membership/MembersListModule\", p, function(r){\n\t\t\t\tif (!WIKIDOT.utils.handleError(r)) {return;}\n\t\t\t\tjQuery('#'+containerElId).replaceWith(r.body);\n\t\t\t});\n\t\t}\n\t</script>\n\t\n\t\t<div style=\"text-align: center\">\n\t\t\t\t\n\t</div>\n</div>",
+  "jsInclude": [],
+  "cssInclude": [],
+  "callbackIndex": "0"
+}
